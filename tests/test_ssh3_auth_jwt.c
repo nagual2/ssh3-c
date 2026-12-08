@@ -528,7 +528,7 @@ s3_test_ssh3_auth_jwt(void)
     char      token[2200];
     long long now = (long long)time(NULL);
     EVP_PKEY *ed, *foreign, *ec, *rsa;
-    size_t    blob_len;
+    size_t    blob_len, n;
 
     ed = s3_tj_gen_ed25519();
     foreign = s3_tj_gen_ed25519();
@@ -706,6 +706,21 @@ s3_test_ssh3_auth_jwt(void)
     s3_tj_claims(claims, sizeof(claims), "bob", "ssh3", "\"unused\"", "ssh3-bob", jti, now, 0, 0);
     s3_tj_token(token, sizeof(token), "EdDSA", claims, ed, 0);
     s3_tj_case("exp missing", token, "bob", path_a, s3_tj_conv, sizeof(s3_tj_conv), S3_DECLINED);
+
+    /* the exp of twenty-five digits: the NumericDate parser refuses
+     * before its signed accumulator overflows (the pass 5 review J-1) */
+
+    now = (long long)time(NULL);
+    s3_tj_claims(claims, sizeof(claims), "bob", "ssh3", "\"unused\"", "ssh3-bob", jti, now, 0, 0);
+    n = strlen(claims);
+
+    if (n > 1) {
+        snprintf(claims + n - 1, sizeof(claims) - (n - 1), ",\"exp\":9999999999999999999999999}");
+    }
+
+    s3_tj_token(token, sizeof(token), "EdDSA", claims, ed, 0);
+    s3_tj_case("exp overflows the accumulator", token, "bob", path_a, s3_tj_conv,
+               sizeof(s3_tj_conv), S3_DECLINED);
 
     /* the fresh clock: the whole suite runs over 10s under
      * valgrind, a now captured up front expires the tokens */

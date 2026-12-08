@@ -60,4 +60,39 @@ s3_int_t s3_ssh3_frame_data_parse(const u_char **pos, const u_char *end, uint64_
                                   uint32_t decode_mask, s3_ssh3_compress_ctx_t *ctx,
                                   u_char *scratch, size_t scratch_cap, s3_str_t *payload);
 
+/*
+ * the capacity rules of the audit wave: the callers own fixed frame
+ * buffers, the helpers carry the arithmetic so a hostile or merely
+ * oversized value cannot outgrow the buffer (the C-45 CONNECT
+ * envelope, the C-24/C-54 data chunk of the peer-advertised
+ * maxPacketSize)
+ */
+
+/*
+ * the h3 HEADERS frame envelope: the frame type varint (0x01, always
+ * the 1-byte form) plus the length varint of the section (the RFC
+ * 9000 varint, the same bytes the h3 encoder writes)
+ */
+
+size_t s3_ssh3_frame_headers_overhead(size_t sec_len);
+
+/*
+ * S3_OK when the whole HEADERS frame - the envelope plus sec_len
+ * bytes of section - fits cap, S3_DECLINED otherwise (the caller
+ * sizes another buffer, nothing is truncated)
+ */
+
+s3_int_t s3_ssh3_frame_headers_fits(size_t sec_len, size_t cap);
+
+/*
+ * the largest data chunk the plain 94 frame carries into a
+ * frame_cap-sized buffer: the advertised max_packet_size rides the
+ * channel bounds first (the chunk rule), the pending count caps it
+ * to the bytes in hand, the frame capacity is the hard bound (the
+ * type varint, the length varint and the payload all fit).  returns
+ * 0 when nothing fits - a cap below the empty-frame envelope
+ */
+
+size_t s3_ssh3_frame_data_chunk(uint64_t max_packet_size, size_t pending, size_t frame_cap);
+
 #endif /* _S3_SSH3_FRAME_H_INCLUDED_ */

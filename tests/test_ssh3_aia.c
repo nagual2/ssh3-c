@@ -41,11 +41,18 @@
 #include <sys/socket.h>
 #endif
 
+#include <s3_https_fetch.h>
 #include <s3_ssh3_aia.h>
 #include "s3_test.h"
 
 #if (S3_WIN32)
 #include <direct.h>
+#else
+#include <fcntl.h>
+#include <netdb.h>
+#include <setjmp.h>
+#include <signal.h>
+#include <sys/wait.h>
 #endif
 
 #if (S3_WIN32)
@@ -991,6 +998,574 @@ test_chase_caps(void)
 }
 
 /*
+ * the loopback listener of the real-transport legs (the fetch units
+ * below): the ephemeral port of 127.0.0.1, the fd out
+ */
+
+static int
+s3_aia_tcp_listen(unsigned *port_out)
+{
+    struct sockaddr_in a;
+    socklen_t          alen = sizeof(a);
+    int volatile fd; /* volatile: the caller leg carries sigsetjmp */
+
+    fd = socket(AF_INET, SOCK_STREAM, 0);
+
+    if (fd == -1) {
+        return -1;
+    }
+
+    memset(&a, 0, sizeof(a));
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = htonl(0x7f000001);
+    a.sin_port = 0;
+
+    if (bind(fd, (struct sockaddr *)&a, sizeof(a)) != 0 || listen(fd, 8) != 0 ||
+        getsockname(fd, (struct sockaddr *)&a, &alen) != 0) {
+        s3_test_close(fd);
+        return -1;
+    }
+
+    *port_out = ntohs(a.sin_port);
+
+    return fd;
+}
+
+/* the stale connections of a leg drain behind the fetch: the backlog
+ * keeps the abandoned dials of the failed handshakes alive and the
+ * next child would accept the dead one instead of its own */
+
+static void
+s3_aia_tcp_drain(int lfd)
+{
+    int fl = fcntl(lfd, F_GETFL);
+
+    if (fl == -1 || fcntl(lfd, F_SETFL, fl | O_NONBLOCK) == -1) {
+        return;
+    }
+
+    for (;;) {
+
+        int cfd = accept(lfd, NULL, NULL);
+
+        if (cfd == -1) {
+            return;
+        }
+
+        s3_test_close(cfd);
+    }
+}
+
+/*
+ * the stall leg of the real fetch (the A-2 residual): the endpoint
+ * that accepts and then never sends and never closes must ride the
+ * fetch deadline out - the pre-fix shape retried the SO_RCVTIMEO
+ * reads forever, the watchdog below caps the leg itself (the RED run
+ * demonstrated the stall safely instead of hanging the suite)
+ */
+
+#if !defined(S3_WIN32)
+
+static sigjmp_buf s3_aia_stall_jmp;
+static sig_atomic_t volatile s3_aia_stall_fired;
+
+static void
+s3_aia_stall_watch(int sig)
+{
+    (void)sig;
+
+    s3_aia_stall_fired = 1;
+    siglongjmp(s3_aia_stall_jmp, 1);
+}
+
+#endif
+
+static int
+test_fetch_stall(void)
+{
+    char     url[128];
+    time_t   t0;
+    int      lfd;
+    unsigned port = 0;
+
+    lfd = s3_aia_tcp_listen(&port);
+    S3_ASSERT(lfd != -1);
+
+    snprintf(url, sizeof(url), "http://127.0.0.1:%u/stall", port);
+
+    /* nothing accepts, nothing reads, nothing writes back - the
+     * request rides the kernel backlog alone */
+
+    t0 = time(NULL);
+
+#if !defined(S3_WIN32)
+    (void)signal(SIGALRM, s3_aia_stall_watch);
+    s3_aia_stall_fired = 0;
+
+    if (sigsetjmp(s3_aia_stall_jmp, 1) == 0) {
+
+        s3_str_t resp;
+        unsigned status = 0;
+        s3_int_t volatile rc = S3_ERROR;
+
+        alarm(8);
+
+        rc = s3_https_fetch_to(url, "GET", NULL, NULL, NULL, 2, &status, &resp);
+
+        alarm(0);
+
+        S3_ASSERT(rc == S3_ERROR);
+        S3_ASSERT(resp.data == NULL);
+
+        /* the deadline, not the watchdog, rode the failure out */
+
+        S3_ASSERT((long)(time(NULL) - t0) < 8);
+    }
+
+    else {
+
+        printf("the stall fetch rode past the 8s watchdog\n");
+        S3_ASSERT(s3_aia_stall_fired == 0);
+    }
+
+    (void)signal(SIGALRM, SIG_DFL);
+#else
+    {
+        s3_str_t resp;
+        unsigned status = 0;
+
+        S3_ASSERT(s3_https_fetch_to(url, "GET", NULL, NULL, NULL, 2, &status, &resp) == S3_ERROR);
+    }
+#endif
+
+    s3_test_close(lfd);
+
+    return s3_test_failures;
+}
+
+/*
+ * the rebinding leg of the chase (the A-1 residual): the policy pass
+ * vets the resolver answer, the dial must ride the vetted list only -
+ * the hook answers the public documentation address first and the
+ * loopback on every next call (the rebind shape); the loopback
+ * listener counts the arrivals, the pre-fix shape dialed it behind
+ * the second resolution
+ */
+
+static int s3_aia_rebind_calls;
+
+static s3_int_t
+s3_aia_rebind_resolve(const char *host, struct sockaddr_storage *addrs, size_t *n, size_t cap)
+{
+    struct sockaddr_in *a4;
+
+    (void)host;
+    (void)cap;
+
+    s3_aia_rebind_calls++;
+
+    memset(&addrs[0], 0, sizeof(addrs[0]));
+
+    a4 = (struct sockaddr_in *)&addrs[0];
+    a4->sin_family = AF_INET;
+    a4->sin_port = 0;
+
+    if (s3_aia_rebind_calls == 1) {
+        (void)inet_pton(AF_INET, "192.0.2.1", &a4->sin_addr);
+
+    } else {
+        (void)inet_pton(AF_INET, "127.0.0.1", &a4->sin_addr);
+    }
+
+    *n = 1;
+
+    return S3_OK;
+}
+
+static int
+test_chase_rebind(void)
+{
+    char      url[128], aia[160];
+    int       lfd, cfd, fl;
+    unsigned  port = 0;
+    X509     *leaf;
+    EVP_PKEY *leaf_key;
+    STACK_OF(X509) * presented, *fetched = NULL;
+    X509_STORE         *store;
+    s3_ssh3_aia_chase_t ch;
+    s3_int_t            rc;
+
+    /* the attacker endpoint: the listener never accepts during the
+     * call - a post-fix dial must never arrive (the loopback answer
+     * of the rebind never surfaces) */
+
+    lfd = s3_aia_tcp_listen(&port);
+    S3_ASSERT(lfd != -1);
+
+    snprintf(url, sizeof(url), "http://localhost:%u/attacker.pem", port);
+    snprintf(aia, sizeof(aia), "caIssuers;URI:%s", url);
+
+    S3_ASSERT(s3_aia_cert_make(&leaf_key, &leaf, "aia-rebind-leaf", fx_rogue, fx_rogue_key, 0, NULL,
+                               aia) == 0);
+
+    store = s3_aia_store_root();
+    S3_ASSERT(store != NULL);
+
+    /* the default transport (no fetch hook): the vet pass rides the
+     * counting resolve stub */
+
+    s3_ssh3_aia_set_fetch(NULL);
+    s3_ssh3_aia_set_resolve(s3_aia_rebind_resolve);
+    s3_aia_rebind_calls = 0;
+
+    presented = sk_X509_new_null();
+    S3_ASSERT(presented != NULL);
+    S3_ASSERT(sk_X509_push(presented, leaf) == 1);
+
+    s3_ssh3_aia_chase_init(&ch, store, NULL);
+    ch.deadline = (unsigned long)time(NULL) + 3;
+
+    rc = s3_ssh3_aia_chase_once(&ch, presented, 0, &fetched);
+
+    S3_ASSERT(rc == S3_DECLINED);
+    S3_ASSERT(fetched == NULL);
+
+    /* the single resolution of the walk: the vet pass called, the
+     * fetch never resolved again */
+
+    S3_ASSERT(s3_aia_rebind_calls == 1);
+
+    /* the loopback endpoint stayed quiet */
+
+    fl = fcntl(lfd, F_GETFL);
+    S3_ASSERT(fl != -1);
+    S3_ASSERT(fcntl(lfd, F_SETFL, fl | O_NONBLOCK) != -1);
+
+    cfd = accept(lfd, NULL, NULL);
+    S3_ASSERT(cfd == -1);
+
+    if (cfd != -1) {
+        s3_test_close(cfd);
+    }
+
+    s3_test_close(lfd);
+
+    sk_X509_pop_free(presented, X509_free);
+
+    if (fetched != NULL) {
+        sk_X509_pop_free(fetched, X509_free);
+    }
+
+    X509_free(leaf);
+    EVP_PKEY_free(leaf_key);
+    X509_STORE_free(store);
+
+    s3_ssh3_aia_set_resolve(NULL);
+    s3_ssh3_aia_set_fetch(NULL);
+
+    return s3_test_failures;
+}
+
+#if !defined(S3_WIN32)
+
+/*
+ * the https endpoint of the chase-auth legs (the review F-3): the
+ * forked one-shot server presents the self-signed endpoint
+ * certificate and answers the PEM body once (the unix-only legs, the
+ * fork canon of the one-shot test servers)
+ */
+
+static int
+s3_aia_https_serve(int lfd, X509 *cert, EVP_PKEY *key, const char *body)
+{
+    struct timeval tv;
+    SSL_CTX       *sctx;
+    SSL           *ssl;
+    char           hdr[128];
+    long           blen = (long)strlen(body);
+    time_t         deadline = time(NULL) + 5;
+    int            cfd = -1, n;
+
+    /* the dial of the parent may take a beat behind the fork: the
+     * listener rides non-blocking (the drain helper), the accept
+     * waits the bounded window */
+
+    for (;;) {
+
+        cfd = accept(lfd, NULL, NULL);
+
+        if (cfd != -1) {
+            break;
+        }
+
+        if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
+            return -1;
+        }
+
+        if (time(NULL) >= deadline) {
+            return -1;
+        }
+
+        usleep(20000);
+    }
+
+    tv.tv_sec = 5;
+    tv.tv_usec = 0;
+
+    (void)setsockopt(cfd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    (void)setsockopt(cfd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+
+    sctx = SSL_CTX_new(TLS_server_method());
+
+    if (sctx == NULL || SSL_CTX_use_certificate(sctx, cert) != 1 ||
+        SSL_CTX_use_PrivateKey(sctx, key) != 1) {
+
+        if (getenv("S3_CERT_DIAG") != NULL) {
+            unsigned long e = ERR_peek_last_error();
+            char          buf[128];
+
+            ERR_error_string_n(e, buf, sizeof(buf));
+            fprintf(stderr, "SERVE-DIAG ctx failed ctx=%p %s\n", (void *)sctx,
+                    e ? buf : "no queue");
+            fflush(stderr);
+        }
+
+        ERR_clear_error();
+        SSL_CTX_free(sctx);
+        s3_test_close(cfd);
+        return -1;
+    }
+
+    ssl = SSL_new(sctx);
+
+    if (ssl == NULL) {
+        ERR_clear_error();
+        SSL_CTX_free(sctx);
+        s3_test_close(cfd);
+        return -1;
+    }
+
+    SSL_set_fd(ssl, cfd);
+
+    if (SSL_accept(ssl) != 1) {
+
+        if (getenv("S3_CERT_DIAG") != NULL) {
+            unsigned long e = ERR_peek_last_error();
+            char          buf[128];
+
+            ERR_error_string_n(e, buf, sizeof(buf));
+            fprintf(stderr, "SERVE-DIAG accept failed ret_err=%d %s\n", SSL_get_error(ssl, -1),
+                    e ? buf : "no queue");
+            fflush(stderr);
+        }
+
+        ERR_clear_error();
+        SSL_free(ssl);
+        SSL_CTX_free(sctx);
+        s3_test_close(cfd);
+        return -1;
+    }
+
+    /* the request of the fetch drains (one write, best effort), the
+     * answer rides, the close is the EOF of the response read */
+
+    {
+        char req[1024];
+
+        (void)SSL_read(ssl, req, sizeof(req));
+    }
+
+    n = snprintf(hdr, sizeof(hdr),
+                 "HTTP/1.1 200 OK\r\nContent-Length: %ld\r\nConnection: close\r\n\r\n", blen);
+
+    (void)SSL_write(ssl, hdr, n);
+    (void)SSL_write(ssl, body, (int)blen);
+    (void)SSL_shutdown(ssl);
+
+    SSL_free(ssl);
+    SSL_CTX_free(sctx);
+    s3_test_close(cfd);
+
+    return 0;
+}
+
+static pid_t
+s3_aia_fork_serve(int lfd, X509 *cert, EVP_PKEY *key, const char *body)
+{
+    pid_t pid = fork();
+
+    if (pid == 0) {
+        (void)s3_aia_https_serve(lfd, cert, key, body);
+        _exit(0);
+    }
+
+    return pid;
+}
+
+static int
+test_fetch_auth(void)
+{
+    char        url[128], aia[160], bundle[1200];
+    unsigned    port = 0;
+    int         lfd, wst = 0;
+    X509       *tls_cert, *leaf;
+    EVP_PKEY   *tls_key, *leaf_key;
+    pid_t       pid;
+    X509_STORE *store;
+
+    lfd = s3_aia_tcp_listen(&port);
+    S3_ASSERT(lfd != -1);
+
+    S3_ASSERT(
+        s3_aia_cert_make(&tls_key, &tls_cert, "aia-tls-endpoint", NULL, NULL, 0, NULL, NULL) == 0);
+
+    snprintf(bundle, sizeof(bundle), "%s/auth-bundle.pem", s3_aia_work);
+    snprintf(url, sizeof(url), "https://127.0.0.1:%u/inter.pem", port);
+
+    /* the os-layer contract: the chase entry with the empty store
+     * refuses the self-signed endpoint the unverified stock shape
+     * accepted (the F-3 hole), the endpoint cert anchors alone (the
+     * client PARTIAL_CHAIN semantics) and the body rides.  One child
+     * per fetch, the backlog drains behind every leg */
+
+    store = X509_STORE_new();
+    S3_ASSERT(store != NULL);
+
+    pid = s3_aia_fork_serve(lfd, tls_cert, tls_key, fx_pem_i1);
+    S3_ASSERT(pid != -1);
+
+    {
+        s3_str_t resp;
+        unsigned st = 0;
+
+        s3_str_null(&resp);
+        S3_ASSERT(s3_https_fetch_chase(url, 3, NULL, 0, store, &st, &resp) == S3_ERROR);
+        S3_ASSERT(resp.data == NULL);
+    }
+
+    (void)waitpid(pid, &wst, 0);
+    s3_aia_tcp_drain(lfd);
+    X509_STORE_free(store);
+
+    store = X509_STORE_new();
+    S3_ASSERT(store != NULL);
+    S3_ASSERT(X509_STORE_add_cert(store, tls_cert) == 1);
+    X509_STORE_set_flags(store, X509_V_FLAG_PARTIAL_CHAIN);
+
+    pid = s3_aia_fork_serve(lfd, tls_cert, tls_key, fx_pem_i1);
+    S3_ASSERT(pid != -1);
+
+    {
+        s3_str_t resp;
+        unsigned st = 0;
+
+        s3_str_null(&resp);
+        S3_ASSERT(s3_https_fetch_chase(url, 3, NULL, 0, store, &st, &resp) == S3_OK);
+        S3_ASSERT(st == 200);
+        S3_ASSERT(resp.len == strlen(fx_pem_i1));
+        S3_ASSERT(memcmp(resp.data, fx_pem_i1, resp.len) == 0);
+
+        s3_free(resp.data);
+    }
+
+    (void)waitpid(pid, &wst, 0);
+    s3_aia_tcp_drain(lfd);
+    X509_STORE_free(store);
+
+    /* the wiring leg: the default fetch builds the chase store from
+     * the client trust (the SSH3_CA_BUNDLE env the app rides); the
+     * ALLOW_PRIVATE opt carries the loopback literal past the host
+     * policy.  The bundle without the endpoint refuses the dial - the
+     * pre-fix shape rode the answer in over the unauthenticated TLS
+     * and completed the chain anyway; the bundle carrying the
+     * endpoint verifies and the same answer completes the chain */
+
+    {
+        STACK_OF(X509) * presented, *fetched = NULL;
+        X509_STORE         *anchors;
+        BIO                *out;
+        s3_ssh3_aia_chase_t ch;
+        s3_int_t            rc;
+
+        snprintf(aia, sizeof(aia), "caIssuers;URI:%s", url);
+        S3_ASSERT(s3_aia_cert_make(&leaf_key, &leaf, "aia-auth-leaf", fx_i1, fx_i1_key, 0, NULL,
+                                   aia) == 0);
+
+        anchors = s3_aia_store_root();
+        S3_ASSERT(anchors != NULL);
+
+        presented = sk_X509_new_null();
+        S3_ASSERT(presented != NULL);
+        S3_ASSERT(sk_X509_push(presented, leaf) == 1);
+
+        out = BIO_new_file(bundle, "w");
+        S3_ASSERT(out != NULL);
+        S3_ASSERT(PEM_write_bio_X509(out, fx_root) == 1);
+        BIO_free(out);
+
+        s3_aia_setenv("S3_AIA_ALLOW_PRIVATE", "1");
+        s3_aia_setenv("SSH3_CA_BUNDLE", bundle);
+        s3_ssh3_aia_set_fetch(NULL);
+        s3_ssh3_aia_set_resolve(NULL);
+
+        s3_ssh3_aia_chase_init(&ch, anchors, NULL);
+        ch.deadline = (unsigned long)time(NULL) + 4;
+
+        pid = s3_aia_fork_serve(lfd, tls_cert, tls_key, fx_pem_i1);
+        S3_ASSERT(pid != -1);
+
+        rc = s3_ssh3_aia_chase_once(&ch, presented, 0, &fetched);
+
+        S3_ASSERT(rc == S3_DECLINED);
+        S3_ASSERT(fetched == NULL);
+
+        (void)waitpid(pid, &wst, 0);
+        s3_aia_tcp_drain(lfd);
+
+        out = BIO_new_file(bundle, "w");
+        S3_ASSERT(out != NULL);
+        S3_ASSERT(PEM_write_bio_X509(out, tls_cert) == 1);
+        BIO_free(out);
+
+        pid = s3_aia_fork_serve(lfd, tls_cert, tls_key, fx_pem_i1);
+        S3_ASSERT(pid != -1);
+
+        rc = s3_ssh3_aia_chase_once(&ch, presented, 0, &fetched);
+
+        S3_ASSERT(rc == S3_OK);
+        S3_ASSERT(fetched != NULL);
+        S3_ASSERT(sk_X509_num(fetched) == 1);
+
+        (void)waitpid(pid, &wst, 0);
+        s3_aia_tcp_drain(lfd);
+
+        sk_X509_pop_free(fetched, X509_free);
+        sk_X509_pop_free(presented, X509_free);
+        X509_STORE_free(anchors);
+        X509_free(leaf);
+        EVP_PKEY_free(leaf_key);
+
+        s3_aia_setenv("SSH3_CA_BUNDLE", "");
+        s3_ssh3_aia_set_fetch(NULL);
+    }
+
+#if (S3_WIN32)
+    _putenv_s("S3_AIA_ALLOW_PRIVATE", "");
+#else
+    unsetenv("S3_AIA_ALLOW_PRIVATE");
+#endif
+
+    s3_test_close(lfd);
+    (void)unlink(bundle);
+    X509_free(tls_cert);
+    EVP_PKEY_free(tls_key);
+
+    return s3_test_failures;
+}
+
+#endif /* !S3_WIN32 */
+
+/*
  * the url policy of the chase (the pass 5 review P1): the range
  * rules over the resolved addresses, the admissibility of the urls -
  * the literals, the resolved answers (the injected resolve hook),
@@ -1553,6 +2128,11 @@ test_ssh3_aia(void)
     (void)test_chase_caps();
     (void)test_bootstrap();
     (void)test_complete();
+    (void)test_fetch_stall();
+    (void)test_chase_rebind();
+#if !defined(S3_WIN32)
+    (void)test_fetch_auth();
+#endif
     (void)test_url_policy();
 
     s3_aia_fixture_free();

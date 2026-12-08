@@ -5,8 +5,17 @@
 #ifndef _S3_HTTPS_FETCH_H_INCLUDED_
 #define _S3_HTTPS_FETCH_H_INCLUDED_
 
+#include <openssl/x509.h>
+
 #include <s3_base.h>
 #include <s3_str.h>
+
+#if (S3_WIN32)
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#else
+#include <sys/socket.h>
+#endif
 
 /*
  * the minimal HTTP/1.1 client of the OIDC layer: one blocking
@@ -45,5 +54,21 @@ s3_int_t s3_https_fetch(const char *url, const char *method, const s3_str_t *bod
 s3_int_t s3_https_fetch_to(const char *url, const char *method, const s3_str_t *body,
                            const char *content_type, const char *ca_file, unsigned timeout_sec,
                            unsigned *status, s3_str_t *response);
+
+/*
+ * the chase transport of the AIA walk: the same one GET, with the
+ * dials bound to the vetted resolver answers of the policy pass
+ * (addrs NULL or empty - the fetcher resolves the host itself, the
+ * stock shape of the callers without the policy pass: the second
+ * resolution would reopen the rebinding window the vet closed) and
+ * the https peer verified against the store (NULL - the OpenSSL
+ * default verify paths; plain http dials ride without TLS).  The
+ * store rides one up_ref per dial, the response shape is the fetch
+ * one
+ */
+
+s3_int_t s3_https_fetch_chase(const char *url, unsigned timeout_sec,
+                              const struct sockaddr_storage *addrs, size_t n_addr,
+                              X509_STORE *store, unsigned *status, s3_str_t *response);
 
 #endif /* _S3_HTTPS_FETCH_H_INCLUDED_ */

@@ -420,6 +420,15 @@ s3_quic_crypto_common(s3_quic_secret_t *s, s3_str_t *out, const u_char *nonce, s
     }
 
     if (enc == 0) {
+
+        /* the ciphertext carries the tag: the shorter input refuses
+         * before the subtraction wraps the length below the buffer
+         * (the pass 5 review Q-1) */
+
+        if (in->len < S3_QUIC_TAG_LEN) {
+            return S3_ERROR;
+        }
+
         in->len -= S3_QUIC_TAG_LEN;
 
         if (EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_TAG, S3_QUIC_TAG_LEN, in->data + in->len) ==
@@ -774,6 +783,16 @@ s3_quic_create_packet(s3_quic_header_t *pkt, s3_str_t *res)
 
     out.len = pkt->payload.len + S3_QUIC_TAG_LEN;
     out.data = res->data + ad.len;
+
+    /*
+     * the header protection samples sixteen bytes from the offset
+     * (4 - num_len) of this ciphertext (RFC 9001, 5.4.2): the producers
+     * pad to the sample, the guard keeps the function honest
+     */
+
+    if (out.len < (size_t)(S3_QUIC_TAG_LEN + 4 - pkt->num_len)) {
+        return S3_ERROR;
+    }
 
     /* a client protects packets with the client secret, a server
      * with the server secret (RFC 9001, 5.1) */

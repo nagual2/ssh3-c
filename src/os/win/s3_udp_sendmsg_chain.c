@@ -29,10 +29,13 @@ s3_udp_sendmsg_chain(s3_connection_t *c, s3_chain_t *in, off_t limit)
         return in;
     }
 
-    /* the maximum limit size is the maximum size_t value - the page size */
+    /*
+     * the maximum limit size is the maximum signed value - the page
+     * size; the size_t maximum casts to a negative off_t
+     */
 
-    if (limit == 0 || limit > (off_t)(S3_MAX_SIZE_T_VALUE - s3_pagesize)) {
-        limit = (off_t)(S3_MAX_SIZE_T_VALUE - s3_pagesize);
+    if (limit == 0 || limit > (off_t) (S3_MAX_OFF_T_VALUE - s3_pagesize)) {
+        limit = S3_MAX_OFF_T_VALUE - s3_pagesize;
     }
 
     send = 0;
@@ -107,6 +110,14 @@ s3_udp_sendmsg_chain(s3_connection_t *c, s3_chain_t *in, off_t limit)
 
                 in = s3_chain_update_sent(in, n);
             }
+
+            /*
+             * the builder counts its room from the pointer it is
+             * given, restore the vector to its storage
+             */
+
+            vec.iovs = iovs;
+            vec.nalloc = S3_IOVS_PREALLOCATE;
 
             if (send >= limit || in == NULL) {
                 return in;

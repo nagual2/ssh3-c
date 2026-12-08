@@ -3220,8 +3220,8 @@ s3_cli_early_init(s3_connection_t *c)
 {
     char    authority[320];
     u_char  frame[1024];
-    u_char *p;
-    size_t  sec_len, total;
+    u_char *buf = frame, *heap = NULL, *p;
+    size_t  sec_len, alloc, total;
     ssize_t m;
 
     s3_cli_early_done = 1;
@@ -3265,13 +3265,45 @@ s3_cli_early_init(s3_connection_t *c)
 
     sec_len = s3_cli_h3_section_ex(NULL, authority, s3_cli_target, NULL, NULL);
 
-    p = frame;
+    alloc = s3_ssh3_frame_headers_overhead(sec_len) + sec_len;
+
+    /* the rule stays the guard even for the credential-free early
+     * flight (the C-45): the oversized section takes the heap frame
+     * of the measured size instead of the stack write */
+
+    if (s3_ssh3_frame_headers_fits(sec_len, sizeof(frame)) != S3_OK) {
+
+        heap = malloc(alloc);
+
+        if (heap == NULL) {
+            fprintf(stderr, "ssh3: the CONNECT frame alloc failed\n");
+            return S3_ERROR;
+        }
+
+        buf = heap;
+    }
+
+    p = buf;
     p = (u_char *)s3_h3_encode_varlen_int(p, S3_H3_FRAME_HEADERS);
     p = (u_char *)s3_h3_encode_varlen_int(p, sec_len);
     sec_len = s3_cli_h3_section_ex(p, authority, s3_cli_target, NULL, NULL);
-    total = (size_t)(p - frame) + sec_len;
+    total = (size_t)(p - buf) + sec_len;
 
-    m = s3_quic_stream_send(s3_cli_ctrl, frame, total);
+    /* the write pass must land the measured form, a divergence
+     * refuses before the send */
+
+    if (total != alloc) {
+        fprintf(stderr, "ssh3: the CONNECT section size diverged\n");
+        free(heap);
+        return S3_ERROR;
+    }
+
+    m = s3_quic_stream_send(s3_cli_ctrl, buf, total);
+
+    /* the transport copies the consumed bytes into the send buffer,
+     * the frame is dead on return (the S3_AGAIN consumed nothing) */
+
+    free(heap);
 
     if (m != (ssize_t)total && m != (ssize_t)S3_AGAIN) {
         fprintf(stderr, "ssh3: the CONNECT send failed\n");
@@ -9719,15 +9751,15 @@ s3_cli_rev_pump(void)
 
             if (b->frame_sent == b->frame_total) {
 
-                u_char *p;
-                size_t  chunk;
+                size_t chunk;
 
-                chunk = s3_ssh3_channel_chunk_size(
-                    b->peer_mps ? b->peer_mps : S3_CLI_CHANNEL_MAX_PACKET, 0);
+                /* the chunk rides the frame capacity behind the peer
+                 * rule (the C-24: the hostile maxPacketSize may
+                 * announce the 16 MiB over the 33000 pool block) */
 
-                if (chunk > b->to_chan_len) {
-                    chunk = b->to_chan_len;
-                }
+                chunk =
+                    s3_ssh3_frame_data_chunk(b->peer_mps ? b->peer_mps : S3_CLI_CHANNEL_MAX_PACKET,
+                                             b->to_chan_len, S3_CLI_FWD_FRAME);
 
                 if (b->frame == NULL) {
 
@@ -9753,12 +9785,15 @@ s3_cli_rev_pump(void)
                     }
                 }
 
-                p = b->frame;
-                p = (u_char *)s3_ssh3_encode_varint(p, S3_SSH3_MSG_CHANNEL_DATA);
-                p = (u_char *)s3_ssh3_encode_varint(p, chunk);
-                s3_memcpy(p, b->to_chan, chunk);
+                /* the builder is the fail-closed guard behind the
+                 * clamp: nothing truncates, nothing overruns */
 
-                b->frame_total = (size_t)(p - b->frame) + chunk;
+                if (s3_ssh3_frame_data_build(b->frame, S3_CLI_FWD_FRAME, &b->frame_total, NULL,
+                                             b->to_chan, chunk, NULL) != S3_OK) {
+                    s3_cli_rev_bridge_kill(b, "the bridge frame build failed");
+                    break;
+                }
+
                 b->frame_sent = 0;
 
                 s3_memmove(b->to_chan, b->to_chan + chunk, b->to_chan_len - chunk);
@@ -11491,19 +11526,52 @@ s3_cli_jump_dial(s3_event_ctx_t *ctx, s3_cli_jump_hop_t *hop, s3_fd_t fd,
         if (hop->hs && !hop->req_sent) {
 
             u_char  frame[1024];
-            u_char *p;
-            size_t  sec_len, total;
+            u_char *buf = frame, *heap = NULL, *p;
+            size_t  sec_len, alloc, total;
             ssize_t m;
 
             sec_len = s3_cli_jump_h3_section(hop, NULL);
 
-            p = frame;
+            alloc = s3_ssh3_frame_headers_overhead(sec_len) + sec_len;
+
+            /* the hop bearer rides the authorization (the C-45): the
+             * oversized section takes the heap frame of the measured
+             * size, the rule stays the guard */
+
+            if (s3_ssh3_frame_headers_fits(sec_len, sizeof(frame)) != S3_OK) {
+
+                heap = malloc(alloc);
+
+                if (heap == NULL) {
+                    fprintf(stderr, "ssh3: the jump CONNECT frame alloc failed\n");
+                    return S3_ERROR;
+                }
+
+                buf = heap;
+            }
+
+            p = buf;
             p = (u_char *)s3_h3_encode_varlen_int(p, S3_H3_FRAME_HEADERS);
             p = (u_char *)s3_h3_encode_varlen_int(p, sec_len);
             sec_len = s3_cli_jump_h3_section(hop, p);
-            total = (size_t)(p - frame) + sec_len;
+            total = (size_t)(p - buf) + sec_len;
 
-            m = s3_quic_stream_send(hop->stream, frame, total);
+            /* the write pass must land the measured form, a
+             * divergence refuses before the send */
+
+            if (total != alloc) {
+                fprintf(stderr, "ssh3: the jump CONNECT section size diverged\n");
+                free(heap);
+                return S3_ERROR;
+            }
+
+            m = s3_quic_stream_send(hop->stream, buf, total);
+
+            /* the transport copies the consumed bytes into the send
+             * buffer, the frame is dead on return (the S3_AGAIN
+             * consumed nothing) */
+
+            free(heap);
 
             if (m == (ssize_t)S3_AGAIN) {
                 /* the window opens on the write event, retried next pass */
@@ -11945,6 +12013,8 @@ s3_cli_cm_listen_open(void)
         s3_cli_cm_h_t      probe;
         s3_connection_t   *c;
         int                fd;
+        int                bound, ce;
+        mode_t             mask;
 
         fd = socket(AF_UNIX, SOCK_STREAM, 0);
 
@@ -11988,12 +12058,38 @@ s3_cli_cm_listen_open(void)
 
             close(probe);
 
-            /* the stale socket of a dead master: the bind replaces it */
+            /* only the refused probe is the genuinely stale socket
+             * of a dead master (the C-57), the bind replaces it; the
+             * missing node rides the plain bind, any other verdict (a
+             * foreign socket this side may not judge) refuses */
 
-            (void)unlink(s3_cli_cm_path);
+            ce = errno;
+
+            if (ce == ECONNREFUSED) {
+                (void)unlink(s3_cli_cm_path);
+
+            } else if (ce != ENOENT) {
+                fprintf(stderr, "ssh3: the control socket %s exists (connect: %s)\n",
+                        s3_cli_cm_path, strerror(ce));
+                close(fd);
+                s3_cli_rc = S3_CLI_EXIT_ERROR;
+                s3_quic_finalize_connection(((s3_quic_stream_t *)s3_cli_ctrl->data)->parent, 0,
+                                            "the control socket failed");
+                return;
+            }
         }
 
-        if (bind(fd, (struct sockaddr *)&sa, sizeof(sa)) != 0 || listen(fd, 16) != 0) {
+        /* the node must not accept before it is 0600 (the C-57): the
+         * umask pins the mode at the bind, the chmod pins it again
+         * past the inherited umask, both before the listen */
+
+        mask = umask(S_IRWXG | S_IRWXO);
+
+        bound = bind(fd, (struct sockaddr *)&sa, sizeof(sa)) == 0;
+
+        (void)umask(mask);
+
+        if (!bound || chmod(s3_cli_cm_path, 0600) != 0 || listen(fd, 16) != 0) {
             fprintf(stderr, "ssh3: the control socket %s failed (%s)\n", s3_cli_cm_path,
                     strerror(errno));
             close(fd);
@@ -12002,8 +12098,6 @@ s3_cli_cm_listen_open(void)
                                         "the control socket failed");
             return;
         }
-
-        (void)chmod(s3_cli_cm_path, 0600);
 
         if (s3_nonblocking((s3_fd_t)fd) != S3_OK) {
             close(fd);
@@ -12380,7 +12474,6 @@ s3_cli_cm_conn_eof(s3_cli_cm_conn_t *conn)
 static void
 s3_cli_cm_run_stdin_pump(s3_cli_cm_run_t *run)
 {
-    u_char *p;
     size_t  chunk;
     ssize_t m;
 
@@ -12388,19 +12481,24 @@ s3_cli_cm_run_stdin_pump(s3_cli_cm_run_t *run)
 
         if (run->frame_sent == run->frame_total) {
 
-            chunk = s3_ssh3_channel_chunk_size(
-                run->peer_mps ? run->peer_mps : S3_CLI_CHANNEL_MAX_PACKET, 0);
+            /* the chunk rides the frame capacity behind the peer
+             * rule (the C-54: the hostile maxPacketSize overruns the
+             * inline frame array into the neighbouring fields of the
+             * static session array) */
 
-            if (chunk > run->stdin_len) {
-                chunk = run->stdin_len;
+            chunk =
+                s3_ssh3_frame_data_chunk(run->peer_mps ? run->peer_mps : S3_CLI_CHANNEL_MAX_PACKET,
+                                         run->stdin_len, S3_CLI_CM_FRAME_CAP);
+
+            /* the builder is the fail-closed guard behind the
+             * clamp: nothing truncates, nothing overruns */
+
+            if (s3_ssh3_frame_data_build(run->frame, S3_CLI_CM_FRAME_CAP, &run->frame_total, NULL,
+                                         run->stdin_buf, chunk, NULL) != S3_OK) {
+                s3_cli_cm_run_finalize(run, 255);
+                return;
             }
 
-            p = run->frame;
-            p = (u_char *)s3_ssh3_encode_varint(p, S3_SSH3_MSG_CHANNEL_DATA);
-            p = (u_char *)s3_ssh3_encode_varint(p, chunk);
-            memcpy(p, run->stdin_buf, chunk);
-
-            run->frame_total = (size_t)(p - run->frame) + chunk;
             run->frame_sent = 0;
 
             memmove(run->stdin_buf, run->stdin_buf + chunk, run->stdin_len - chunk);
@@ -12468,7 +12566,11 @@ s3_cli_cm_run_pend(s3_cli_cm_run_t *run, unsigned err, const u_char *data, size_
     u_char  *grown;
     size_t   want;
 
-    if (*cap - *len < n) {
+    /* the NULL buffer is the flushed state (the C-56: the stale
+     * len/cap would point the memcpy past it), the room recomputes
+     * from zero */
+
+    if (*buf == NULL || *cap - *len < n) {
 
         want = *cap != 0 ? *cap : S3_CLI_CM_BUF_INIT;
 
@@ -12496,6 +12598,7 @@ s3_cli_cm_run_pend_flush(s3_cli_cm_run_t *run, unsigned err)
 {
     u_char          **buf = err ? &run->pend_err : &run->pend_out;
     size_t           *len = err ? &run->pend_err_len : &run->pend_out_len;
+    size_t           *cap = err ? &run->pend_err_cap : &run->pend_out_cap;
     s3_cli_cm_conn_t *conn = err ? run->err : run->io;
 
     if (conn != NULL && *len > 0) {
@@ -12503,7 +12606,13 @@ s3_cli_cm_run_pend_flush(s3_cli_cm_run_t *run, unsigned err)
     }
 
     free(*buf);
+
+    /* the buffer dies whole (the C-56): the stale len/cap would let
+     * the next pend memcpy to NULL + the stale offset */
+
     *buf = NULL;
+    *len = 0;
+    *cap = 0;
 }
 
 static void
@@ -17005,8 +17114,8 @@ main(int argc, char **argv)
             if (s3_cli_hs_done && !s3_cli_req_sent) {
 
                 u_char  frame[1024];
-                u_char *p;
-                size_t  sec_len, total;
+                u_char *buf = frame, *heap = NULL, *p;
+                size_t  sec_len, alloc, total;
                 ssize_t m;
 
                 if (s3_cli_retry_wait) {
@@ -17033,13 +17142,49 @@ main(int argc, char **argv)
 
                 sec_len = s3_cli_h3_section(NULL);
 
-                p = frame;
+                alloc = s3_ssh3_frame_headers_overhead(sec_len) + sec_len;
+
+                /* the auth value of the OIDC ride crosses any fixed
+                 * stack frame (the ~8.2 KiB id_token bearer, the
+                 * C-45): the oversized section takes the heap frame
+                 * of the measured size, the rule stays the guard */
+
+                if (s3_ssh3_frame_headers_fits(sec_len, sizeof(frame)) != S3_OK) {
+
+                    heap = malloc(alloc);
+
+                    if (heap == NULL) {
+                        fprintf(stderr, "ssh3: the CONNECT frame alloc failed\n");
+                        s3_cli_rc = S3_CLI_EXIT_ERROR;
+                        break;
+                    }
+
+                    buf = heap;
+                }
+
+                p = buf;
                 p = (u_char *)s3_h3_encode_varlen_int(p, S3_H3_FRAME_HEADERS);
                 p = (u_char *)s3_h3_encode_varlen_int(p, sec_len);
                 sec_len = s3_cli_h3_section(p);
-                total = (size_t)(p - frame) + sec_len;
+                total = (size_t)(p - buf) + sec_len;
 
-                m = s3_quic_stream_send(s3_cli_ctrl, frame, total);
+                /* the write pass must land the measured form, a
+                 * divergence refuses before the send */
+
+                if (total != alloc) {
+                    fprintf(stderr, "ssh3: the CONNECT section size diverged\n");
+                    free(heap);
+                    s3_cli_rc = S3_CLI_EXIT_ERROR;
+                    break;
+                }
+
+                m = s3_quic_stream_send(s3_cli_ctrl, buf, total);
+
+                /* the transport copies the consumed bytes into the
+                 * send buffer, the frame is dead on return (the
+                 * S3_AGAIN consumed nothing) */
+
+                free(heap);
 
                 if (m == (ssize_t)S3_AGAIN) {
                     /* the window opens on the write event */

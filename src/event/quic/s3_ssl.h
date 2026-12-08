@@ -121,6 +121,15 @@ s3_int_t s3_ssl_ticket_load(s3_ssl_t *ssl, const char **reason);
 void     s3_ssl_ticket_persist(s3_ssl_t *ssl, SSL_SESSION *session);
 
 /*
+ * the full write of the cache paths (the ticket persist): the loop
+ * rides the short writes and the EINTR, 0 when the whole length
+ * landed, -1 on any failure (the non-blocking short shape included -
+ * the caller unlinks its temp and keeps the old file)
+ */
+
+int s3_ssl_write_full(int fd, const void *buf, size_t len);
+
+/*
  * the persistent session ticket key of the server (the nginx-form
  * file, 80 bytes: 16 name + 32 hmac + 32 aes; the 48-byte legacy
  * 16/16/16 rides too): the missing or the broken file regenerates

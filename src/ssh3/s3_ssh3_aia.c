@@ -505,13 +505,25 @@ s3_ssh3_aia_default_resolve(const char *host, struct sockaddr_storage *addrs, si
     return S3_OK;
 }
 
-int
-s3_ssh3_aia_url_admissible(const char *url)
+/*
+ * the vet pass of the chase (the pass 5 review P1): 1 when the url
+ * may dial.  The resolved answers of a name ride out through
+ * addrs/n_addr (the rebinding TOCTOU: the policy resolves once, the
+ * fetch dials exactly the vetted list - the second resolution would
+ * let the attacker flip the answer between the vet and the dial).
+ * The NULL pair rides the admissibility-only contract.  The literals
+ * hand the single address out the same way.  S3_AIA_ALLOW_PRIVATE
+ * bypasses the range rules (the owner opt-out) and leaves the list
+ * empty: the fetch resolves itself then
+ */
+
+static int
+s3_ssh3_aia_url_vet(const char *url, struct sockaddr_storage *addrs, size_t *n_addr)
 {
     const char             *p, *slash;
     char                    host[256];
     size_t                  n, i, naddr, k;
-    struct sockaddr_storage addrs[8];
+    struct sockaddr_storage local[8], *out;
 
     if (url == NULL || url[0] == '\0') {
         return 0;
@@ -590,9 +602,12 @@ s3_ssh3_aia_url_admissible(const char *url)
         return 1;
     }
 
-    /* the literals ride the range rules directly, the names walk the
-     * resolved answers (the rebinding covers both); the resolve
-     * failure refuses - the fetch would fail the same dial anyway */
+    out = (addrs != NULL) ? addrs : local;
+
+    /* the literals ride the range rules directly and hand the single
+     * address out; the names walk the resolved answers (the
+     * rebinding covers both); the resolve failure refuses - the
+     * fetch would fail the same dial anyway */
 
     {
         struct sockaddr_storage sa;
@@ -601,41 +616,67 @@ s3_ssh3_aia_url_admissible(const char *url)
         if (inet_pton(AF_INET, host, bin) == 1) {
 
             struct sockaddr_in *a4 = (struct sockaddr_in *)&sa;
+            int                 ok;
 
             s3_memzero(&sa, sizeof(sa));
 
             a4->sin_family = AF_INET;
             s3_memcpy(&a4->sin_addr, bin, 4);
 
-            return !s3_ssh3_aia_addr_private((const struct sockaddr *)&sa);
+            ok = !s3_ssh3_aia_addr_private((const struct sockaddr *)&sa);
+
+            if (ok && addrs != NULL) {
+                s3_memcpy(&addrs[0], &sa, sizeof(addrs[0]));
+                *n_addr = 1;
+            }
+
+            return ok;
         }
 
         if (inet_pton(AF_INET6, host, bin) == 1) {
 
             struct sockaddr_in6 *a6 = (struct sockaddr_in6 *)&sa;
+            int                  ok;
 
             s3_memzero(&sa, sizeof(sa));
 
             a6->sin6_family = AF_INET6;
             s3_memcpy(&a6->sin6_addr, bin, 16);
 
-            return !s3_ssh3_aia_addr_private((const struct sockaddr *)&sa);
+            ok = !s3_ssh3_aia_addr_private((const struct sockaddr *)&sa);
+
+            if (ok && addrs != NULL) {
+                s3_memcpy(&addrs[0], &sa, sizeof(addrs[0]));
+                *n_addr = 1;
+            }
+
+            return ok;
         }
     }
 
     if (s3_ssh3_aia_resolve_hook != NULL
-            ? s3_ssh3_aia_resolve_hook(host, addrs, &naddr, 8) != S3_OK
-            : s3_ssh3_aia_default_resolve(host, addrs, &naddr, 8) != S3_OK) {
+            ? s3_ssh3_aia_resolve_hook(host, out, &naddr, 8) != S3_OK
+            : s3_ssh3_aia_default_resolve(host, out, &naddr, 8) != S3_OK) {
         return 0;
     }
 
     for (k = 0; k < naddr; k++) {
-        if (s3_ssh3_aia_addr_private((const struct sockaddr *)&addrs[k])) {
+        if (s3_ssh3_aia_addr_private((const struct sockaddr *)&out[k])) {
             return 0;
         }
     }
 
+    if (n_addr != NULL) {
+        *n_addr = naddr;
+    }
+
     return 1;
+}
+
+int
+s3_ssh3_aia_url_admissible(const char *url)
+{
+    return s3_ssh3_aia_url_vet(url, NULL, NULL);
 }
 
 void
@@ -654,31 +695,126 @@ s3_ssh3_aia_chase_init(s3_ssh3_aia_chase_t *ch, X509_STORE *anchors, const char 
 }
 
 /*
+ * the anchors of the https chase dial (the review F-3): the trust the
+ * client rides - the embedded ISRG roots, the user bundle and the
+ * system paths, the union the bootstrap and the trust store build.
+ * The fetched trust never anchors itself, this store only anchors the
+ * chase TLS
+ */
+
+static s3_int_t
+s3_ssh3_aia_chase_store(X509_STORE **store_out)
+{
+    X509_STORE *store;
+    BIO        *bio;
+    char        path[1024];
+
+    *store_out = NULL;
+
+    store = X509_STORE_new();
+
+    if (store == NULL) {
+        return S3_ERROR;
+    }
+
+    bio = BIO_new_mem_buf(s3_ssh3_trust_roots_pem, (int)s3_ssh3_trust_roots_pem_len);
+
+    if (bio == NULL) {
+        X509_STORE_free(store);
+        return S3_ERROR;
+    }
+
+    if (s3_ssh3_aia_pem_walk(bio, store) < 0) {
+        BIO_free(bio);
+        X509_STORE_free(store);
+        ERR_clear_error();
+        return S3_ERROR;
+    }
+
+    BIO_free(bio);
+
+    /* the user bundle (the same source the bootstrap rides): the
+     * absent file degrades to the remaining sources */
+
+    if (s3_ssh3_aia_bundle_path(path, sizeof(path)) == S3_OK) {
+
+        bio = BIO_new_file(path, "r");
+
+        if (bio != NULL) {
+
+            if (s3_ssh3_aia_pem_walk(bio, store) < 0) {
+                ERR_clear_error();
+            }
+
+            BIO_free(bio);
+        }
+    }
+
+    /* the system paths (the main-connection anchors): best effort -
+     * the embedded roots and the bundle carry the trust without them */
+
+    if (X509_STORE_set_default_paths(store) != 1) {
+        ERR_clear_error();
+    }
+
+    /* any anchor of the store anchors alone (the client semantics) */
+
+    X509_STORE_set_flags(store, X509_V_FLAG_PARTIAL_CHAIN);
+
+    *store_out = store;
+
+    return S3_OK;
+}
+
+/*
  * the default transport: the one blocking GET of the neutral fetch
  * infra, the 5s per-fetch cap of the canon; both schemes ride (plain
  * http is the common caIssuers shape, the gate neutralizes a
- * substituted answer whatever it rode)
+ * substituted answer whatever it rode).  The vet pass resolves once
+ * and hands the vetted list to the dial (the rebinding TOCTOU); the
+ * https dials verify the peer against the chase store
  */
 
 static s3_int_t
 s3_ssh3_aia_default_fetch(const char *url, unsigned timeout_sec, s3_str_t *body)
 {
-    unsigned status = 0;
-    s3_str_t out;
+    unsigned                status = 0;
+    struct sockaddr_storage addrs[8];
+    size_t                  n_addr = 0;
+    unsigned                tls;
+    s3_str_t                out;
 
     s3_str_null(&out);
+
+    tls = (unsigned)(s3_ssh3_aia_scheme_is(url, "https://") ? 1 : 0);
 
     /* the policy of the pass 5 review rides the real transport only:
      * the injected hook of the tests is the no-network contract, the
      * fixture urls dial nothing - the refusal looks like every other
      * failed fetch to the chase */
 
-    if (!s3_ssh3_aia_url_admissible(url)) {
+    if (!s3_ssh3_aia_url_vet(url, addrs, &n_addr)) {
         return S3_ERROR;
     }
 
-    if (s3_https_fetch_to(url, "GET", NULL, NULL, NULL, timeout_sec, &status, &out) != S3_OK) {
-        return S3_ERROR;
+    {
+        X509_STORE *anchors = NULL;
+        s3_int_t    rc;
+
+        if (tls && s3_ssh3_aia_chase_store(&anchors) != S3_OK) {
+            return S3_ERROR;
+        }
+
+        rc = s3_https_fetch_chase(url, timeout_sec, n_addr > 0 ? addrs : NULL, n_addr, anchors,
+                                  &status, &out);
+
+        if (anchors != NULL) {
+            X509_STORE_free(anchors);
+        }
+
+        if (rc != S3_OK) {
+            return S3_ERROR;
+        }
     }
 
     if (status != 200) {
@@ -1254,7 +1390,14 @@ s3_ssh3_aia_chase_once(s3_ssh3_aia_chase_t *ch, STACK_OF(X509) * presented, unsi
             break;
         }
 
-        (void)sk_X509_push(fetched, issuer);
+        /* the stack growth failed (the allocation shape): the issuer
+         * frees here - the unchecked push leaked it and the walk rode
+         * on with the gap the final gate would miss */
+
+        if (sk_X509_push(fetched, issuer) <= 0) {
+            X509_free(issuer);
+            break;
+        }
 
         top = issuer;
     }
@@ -1284,12 +1427,25 @@ s3_ssh3_aia_chase_once(s3_ssh3_aia_chase_t *ch, STACK_OF(X509) * presented, unsi
             return S3_ERROR;
         }
 
+        /* the union view pushes check too: the half-filled stack
+         * would verify the leaf against the partial chain only */
+
         for (i = 1; i < n; i++) {
-            (void)sk_X509_push(untrusted, sk_X509_value(presented, i));
+
+            if (sk_X509_push(untrusted, sk_X509_value(presented, i)) <= 0) {
+                sk_X509_free(untrusted);
+                sk_X509_pop_free(fetched, X509_free);
+                return S3_ERROR;
+            }
         }
 
         for (i = 0; i < f; i++) {
-            (void)sk_X509_push(untrusted, sk_X509_value(fetched, i));
+
+            if (sk_X509_push(untrusted, sk_X509_value(fetched, i)) <= 0) {
+                sk_X509_free(untrusted);
+                sk_X509_pop_free(fetched, X509_free);
+                return S3_ERROR;
+            }
         }
 
         ok = s3_ssh3_aia_gate(sk_X509_value(presented, 0), untrusted, ch->anchors,
@@ -1387,7 +1543,16 @@ s3_ssh3_aia_complete(SSL *conn, long chain_err, s3_log_t *log)
     }
 
     X509_up_ref(leaf);
-    (void)sk_X509_push(presented, leaf);
+
+    /* the pushes check like the chase ones: a failed growth frees the
+     * reference it carried and rides the clean error out */
+
+    if (sk_X509_push(presented, leaf) <= 0) {
+        X509_free(leaf);
+        sk_X509_free(presented);
+        sk_X509_free(untrusted);
+        return S3_ERROR;
+    }
 
     n = chain != NULL ? sk_X509_num(chain) : 0;
 
@@ -1396,9 +1561,20 @@ s3_ssh3_aia_complete(SSL *conn, long chain_err, s3_log_t *log)
         X509 *c = sk_X509_value(chain, i);
 
         X509_up_ref(c);
-        (void)sk_X509_push(presented, c);
+
+        if (sk_X509_push(presented, c) <= 0) {
+            X509_free(c);
+            rc = S3_ERROR;
+            goto done;
+        }
+
         X509_up_ref(c);
-        (void)sk_X509_push(untrusted, c);
+
+        if (sk_X509_push(untrusted, c) <= 0) {
+            X509_free(c);
+            rc = S3_ERROR;
+            goto done;
+        }
     }
 
     /* already verifying? the idempotent shape (the chase of a chain

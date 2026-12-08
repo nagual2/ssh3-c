@@ -56,6 +56,11 @@
 
 #define S3_HTTPS_CONNECT_CAP_SEC 5
 
+/* the vetted answers cap of the walk list copy (the policy pass
+ * hands the resolved set over) */
+
+#define S3_HTTPS_ADDR_MAX 16
+
 static s3_int_t
 s3_https_url_split(const char *url, unsigned *tls, char *host, size_t host_max, char *port,
                    size_t port_max, const char **path)
@@ -169,32 +174,100 @@ s3_https_close(int fd)
 
 static BIO *
 s3_https_connect(const char *host, const char *port, unsigned tls, const char *ca_file,
+                 X509_STORE *store, const struct sockaddr_storage *addrs, size_t n_addr,
                  unsigned timeout_sec, SSL_CTX **ctx_out)
 {
-    struct addrinfo hints, *res = NULL, *ri;
-    SSL_CTX        *ctx;
-    SSL            *ssl;
-    BIO            *bio;
-    int             fd = -1;
-    unsigned        n_addr = 0, attempt = 0;
-    time_t          deadline;
+    struct addrinfo         hints, *res = NULL, *ri, *gai = NULL;
+    struct addrinfo         vet[S3_HTTPS_ADDR_MAX];
+    struct sockaddr_storage vetss[S3_HTTPS_ADDR_MAX];
+    SSL_CTX                *ctx;
+    SSL                    *ssl;
+    BIO                    *bio;
+    int                     fd = -1;
+    unsigned                n_addr_diag = 0, attempt = 0;
+    time_t                  deadline;
 
     *ctx_out = NULL;
 
-    /*
-     * the resolver walk (the happy-eyeballs-lite of the fetch): the
-     * answers ride in the resolver order, the first connect wins -
-     * the single-address shape of BIO_new_connect died on the
-     * hosts carrying both families where the first answer is not
-     * the reachable one (the curl.se observation of the wave 14)
-     */
+    if (addrs != NULL && n_addr > 0) {
 
-    memset(&hints, 0, sizeof(hints));
-    hints.ai_family = AF_UNSPEC;
-    hints.ai_socktype = SOCK_STREAM;
+        /*
+         * the vetted answers of the policy pass: the walk rides the
+         * handed-over list with the port patched in - the second
+         * resolution of the dial would reopen the rebinding window
+         * the vet pass closed (the fetch dials exactly the vetted
+         * set, the resolver order carried)
+         */
 
-    if (getaddrinfo(host, port, &hints, &res) != 0 || res == NULL) {
-        return NULL;
+        unsigned long pnum = strtoul(port, NULL, 10);
+        size_t        k, m = 0;
+
+        if (pnum == 0 || pnum > 65535) {
+            return NULL;
+        }
+
+        for (k = 0; k < n_addr && m < S3_HTTPS_ADDR_MAX; k++) {
+
+            struct sockaddr_in  *a4;
+            struct sockaddr_in6 *a6;
+
+            if (addrs[k].ss_family != AF_INET && addrs[k].ss_family != AF_INET6) {
+                continue;
+            }
+
+            memset(&vet[m], 0, sizeof(vet[m]));
+            memcpy(&vetss[m], &addrs[k], sizeof(vetss[m]));
+
+            vet[m].ai_family = vetss[m].ss_family;
+            vet[m].ai_socktype = SOCK_STREAM;
+            vet[m].ai_addr = (struct sockaddr *)&vetss[m];
+            vet[m].ai_next = NULL;
+
+            if (vetss[m].ss_family == AF_INET) {
+
+                a4 = (struct sockaddr_in *)&vetss[m];
+                a4->sin_port = htons((unsigned short)pnum);
+                vet[m].ai_addrlen = sizeof(struct sockaddr_in);
+
+            } else {
+
+                a6 = (struct sockaddr_in6 *)&vetss[m];
+                a6->sin6_port = htons((unsigned short)pnum);
+                vet[m].ai_addrlen = sizeof(struct sockaddr_in6);
+            }
+
+            m++;
+        }
+
+        if (m == 0) {
+            return NULL;
+        }
+
+        for (k = 0; k + 1 < m; k++) {
+            vet[k].ai_next = &vet[k + 1];
+        }
+
+        res = vet;
+
+    } else {
+
+        /*
+         * the resolver walk (the happy-eyeballs-lite of the fetch): the
+         * answers ride in the resolver order, the first connect wins -
+         * the single-address shape of BIO_new_connect died on the
+         * hosts carrying both families where the first answer is not
+         * the reachable one (the curl.se observation of the wave 14)
+         */
+
+        memset(&hints, 0, sizeof(hints));
+        hints.ai_family = AF_UNSPEC;
+        hints.ai_socktype = SOCK_STREAM;
+
+        if (getaddrinfo(host, port, &hints, &gai) != 0 || gai == NULL) {
+            return NULL;
+        }
+
+        res = gai;
     }
 
     /*
@@ -213,11 +286,11 @@ s3_https_connect(const char *host, const char *port, unsigned tls, const char *c
     if (getenv("S3_CERT_DIAG") != NULL) {
         struct addrinfo *cnt;
 
-        for (cnt = res, n_addr = 0; cnt != NULL; cnt = cnt->ai_next) {
-            n_addr++;
+        for (cnt = res, n_addr_diag = 0; cnt != NULL; cnt = cnt->ai_next) {
+            n_addr_diag++;
         }
 
-        fprintf(stderr, "FETCH-DIAG resolved host=%s addrs=%u\n", host, n_addr);
+        fprintf(stderr, "FETCH-DIAG resolved host=%s addrs=%u\n", host, n_addr_diag);
         fflush(stderr);
     }
 
@@ -263,7 +336,11 @@ s3_https_connect(const char *host, const char *port, unsigned tls, const char *c
 
         if (remain <= 0) {
             s3_https_close(fd);
-            freeaddrinfo(res);
+
+            if (gai != NULL) {
+                freeaddrinfo(gai);
+            }
+
             return NULL;
         }
 
@@ -330,7 +407,9 @@ s3_https_connect(const char *host, const char *port, unsigned tls, const char *c
 
         if (!tls) {
 
-            freeaddrinfo(res);
+            if (gai != NULL) {
+                freeaddrinfo(gai);
+            }
 
             bio = BIO_new_socket(fd, BIO_CLOSE);
 
@@ -362,11 +441,25 @@ s3_https_connect(const char *host, const char *port, unsigned tls, const char *c
 
         if (SSL_CTX_set1_groups_list(ctx, "X25519:P-256:P-384") != 1) {
             SSL_CTX_free(ctx);
-            freeaddrinfo(res);
+
+            if (gai != NULL) {
+                freeaddrinfo(gai);
+            }
+
             return NULL;
         }
 
-        if (ca_file != NULL) {
+        if (store != NULL) {
+
+            /* the verified chase: the anchors ride the caller store
+             * (one up_ref per dial - the failed walk frees the ctx
+             * behind itself), the hostname match rides the ssl below */
+
+            X509_STORE_up_ref(store);
+            SSL_CTX_set_cert_store(ctx, store);
+            SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, NULL);
+
+        } else if (ca_file != NULL) {
 
             /* the verified mode: the pinned trust store, the
              * hostname match */
@@ -401,7 +494,9 @@ s3_https_connect(const char *host, const char *port, unsigned tls, const char *c
         /* the SNI name of the dial: the literal v4/v6 addresses ride
          * without the extension (the RFC 6066 canon: the address
          * literal is not a name, the strict edges refuse the
-         * address SNI and close the handshake) */
+         * address SNI and close the handshake); the verified chase
+         * pins the name match on the same shape (the literal dials
+         * skip it - the vet pass rode the range rules instead) */
 
         {
             struct in_addr  a4;
@@ -409,6 +504,10 @@ s3_https_connect(const char *host, const char *port, unsigned tls, const char *c
 
             if (inet_pton(AF_INET, host, &a4) != 1 && inet_pton(AF_INET6, host, &a6) != 1) {
                 SSL_set_tlsext_host_name(ssl, host);
+
+                if (store != NULL) {
+                    SSL_set1_host(ssl, host);
+                }
             }
         }
 
@@ -441,7 +540,10 @@ s3_https_connect(const char *host, const char *port, unsigned tls, const char *c
 
                 BIO_set_ssl(bio, ssl, BIO_CLOSE);
 
-                freeaddrinfo(res);
+                if (gai != NULL) {
+                    freeaddrinfo(gai);
+                }
+
                 *ctx_out = ctx;
 
                 return bio;
@@ -449,7 +551,7 @@ s3_https_connect(const char *host, const char *port, unsigned tls, const char *c
 
             if (getenv("S3_CERT_DIAG") != NULL) {
                 unsigned long e = ERR_peek_last_error();
-                char             buf[128];
+                char          buf[128];
 
                 ERR_error_string_n(e, buf, sizeof(buf));
                 fprintf(stderr, "FETCH-DIAG attempt=%u tls-failed ret=%d sslerr=%d %s\n", attempt,
@@ -466,7 +568,9 @@ s3_https_connect(const char *host, const char *port, unsigned tls, const char *c
         }
     }
 
-    freeaddrinfo(res);
+    if (gai != NULL) {
+        freeaddrinfo(gai);
+    }
 
     return NULL;
 }
@@ -477,15 +581,23 @@ s3_https_connect(const char *host, const char *port, unsigned tls, const char *c
  */
 
 static s3_int_t
-s3_https_read_response(BIO *bio, unsigned *status, s3_str_t *response)
+s3_https_read_response(BIO *bio, unsigned timeout_sec, unsigned *status, s3_str_t *response)
 {
     u_char *buf, *hdr_end, *p, *grown;
     size_t  n, cap, body;
+    time_t  deadline;
     int     got;
     long    code;
 
     cap = 8192;
     n = 0;
+
+    /* the whole-response deadline: the SO_RCVTIMEO caps one read and
+     * the retry loop rode it forever - the accepted-and-silent
+     * endpoint (the SYN lands, no bytes, no close) spun the client
+     * without the overall cap */
+
+    deadline = time(NULL) + timeout_sec;
 
     buf = s3_alloc(cap, NULL);
 
@@ -494,6 +606,11 @@ s3_https_read_response(BIO *bio, unsigned *status, s3_str_t *response)
     }
 
     for (;;) {
+
+        if (time(NULL) >= deadline) {
+            s3_free(buf);
+            return S3_ERROR;
+        }
 
         if (n == cap) {
 
@@ -578,10 +695,11 @@ s3_https_read_response(BIO *bio, unsigned *status, s3_str_t *response)
     return S3_OK;
 }
 
-s3_int_t
-s3_https_fetch_to(const char *url, const char *method, const s3_str_t *body,
-                  const char *content_type, const char *ca_file, unsigned timeout_sec,
-                  unsigned *status, s3_str_t *response)
+static s3_int_t
+s3_https_fetch_core(const char *url, const char *method, const s3_str_t *body,
+                    const char *content_type, const char *ca_file, X509_STORE *store,
+                    const struct sockaddr_storage *addrs, size_t n_addr, unsigned timeout_sec,
+                    unsigned *status, s3_str_t *response)
 {
     char        host[256], port[8], req[8192];
     unsigned    tls = 0;
@@ -622,7 +740,7 @@ s3_https_fetch_to(const char *url, const char *method, const s3_str_t *body,
         }
     }
 
-    bio = s3_https_connect(host, port, tls, ca_file, timeout_sec, &ctx);
+    bio = s3_https_connect(host, port, tls, ca_file, store, addrs, n_addr, timeout_sec, &ctx);
 
     if (bio == NULL) {
         return S3_ERROR;
@@ -688,7 +806,7 @@ s3_https_fetch_to(const char *url, const char *method, const s3_str_t *body,
         return S3_ERROR;
     }
 
-    rc = s3_https_read_response(bio, status, &out);
+    rc = s3_https_read_response(bio, timeout_sec, status, &out);
 
     BIO_free_all(bio);
     SSL_CTX_free(ctx);
@@ -700,6 +818,23 @@ s3_https_fetch_to(const char *url, const char *method, const s3_str_t *body,
     *response = out;
 
     return S3_OK;
+}
+
+s3_int_t
+s3_https_fetch_to(const char *url, const char *method, const s3_str_t *body,
+                  const char *content_type, const char *ca_file, unsigned timeout_sec,
+                  unsigned *status, s3_str_t *response)
+{
+    return s3_https_fetch_core(url, method, body, content_type, ca_file, NULL, NULL, 0, timeout_sec,
+                               status, response);
+}
+
+s3_int_t
+s3_https_fetch_chase(const char *url, unsigned timeout_sec, const struct sockaddr_storage *addrs,
+                     size_t n_addr, X509_STORE *store, unsigned *status, s3_str_t *response)
+{
+    return s3_https_fetch_core(url, "GET", NULL, NULL, NULL, store, addrs, n_addr, timeout_sec,
+                               status, response);
 }
 
 /* the default of the OIDC callers: the 15s per-phase socket timeout */

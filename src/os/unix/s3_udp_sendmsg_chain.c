@@ -30,10 +30,13 @@ s3_udp_sendmsg_chain(s3_connection_t *c, s3_chain_t *in, off_t limit)
         return in;
     }
 
-    /* the maximum limit size is the maximum size_t value - the page size */
+    /*
+     * the maximum limit size is the maximum signed value - the page
+     * size; the size_t maximum casts to a negative off_t
+     */
 
-    if (limit == 0 || limit > (off_t)(S3_MAX_SIZE_T_VALUE - s3_pagesize)) {
-        limit = (off_t)(S3_MAX_SIZE_T_VALUE - s3_pagesize);
+    if (limit == 0 || limit > (off_t)(S3_MAX_OFF_T_VALUE - s3_pagesize)) {
+        limit = S3_MAX_OFF_T_VALUE - s3_pagesize;
     }
 
     send = 0;
@@ -107,6 +110,14 @@ s3_udp_sendmsg_chain(s3_connection_t *c, s3_chain_t *in, off_t limit)
 
                 in = s3_chain_update_sent(in, n);
             }
+
+            /*
+             * the builder counts its room from the pointer it is
+             * given, restore the vector to its storage
+             */
+
+            vec.iovs = iovs;
+            vec.nalloc = S3_IOVS_PREALLOCATE;
 
             if (send >= limit || in == NULL) {
                 return in;
@@ -257,6 +268,44 @@ s3_chain_update_sent(s3_chain_t *in, off_t sent)
     return in;
 }
 
+#if defined(IP_RECVERR)
+
+static int
+s3_udp_errqueue_on(int fd)
+{
+    int       value;
+    socklen_t len;
+
+    /*
+     * the errqueue of the listener owns the ICMP reports of the socket:
+     * the IPv4 socket carries it under IP_RECVERR, the IPv6 one (the
+     * dual-stack [::] bind included) under IPV6_RECVERR - the option of
+     * the other family is 0 or unavailable there
+     */
+
+    value = 0;
+    len = sizeof(value);
+
+    if (getsockopt(fd, SOL_IP, IP_RECVERR, &value, &len) == 0 && value) {
+        return 1;
+    }
+
+#if defined(IPV6_RECVERR)
+
+    value = 0;
+    len = sizeof(value);
+
+    if (getsockopt(fd, SOL_IPV6, IPV6_RECVERR, &value, &len) == 0 && value) {
+        return 1;
+    }
+
+#endif
+
+    return 0;
+}
+
+#endif
+
 ssize_t
 s3_sendmsg(s3_connection_t *c, struct msghdr *msg, int flags)
 {
@@ -303,21 +352,21 @@ eintr:
              * errqueue and the listener drain closes the dead peer;
              * the soft shape keeps the push cycle alive (the retransmit
              * timer re-arms), the sockets without IP_RECVERR keep the
-             * fatal shape below - their death detection rides it
+             * fatal shape below - their death detection rides it.
+             * The IPv6 listeners ride the same errqueue under
+             * IPV6_RECVERR: asked for the IPv4 option alone they
+             * answered fatal, and the stale report of a gone peer
+             * closed the next fresh connection of the [::] listener
              */
 
-            {
-                int      recverr = 0;
-                socklen_t len = sizeof(recverr);
+            if (s3_udp_errqueue_on(c->fd)) {
+                s3_log_debug0(S3_LOG_DEBUG_EVENT, c->log, err,
+                              "sendmsg() refused, the errqueue owns the report");
 
-                if (getsockopt(c->fd, SOL_IP, IP_RECVERR, &recverr, &len) == 0 && recverr) {
-                    s3_log_debug0(S3_LOG_DEBUG_EVENT, c->log, err,
-                                  "sendmsg() refused, the errqueue owns the report");
-                    return (ssize_t)S3_AGAIN;
-                }
+                return (ssize_t)S3_AGAIN;
             }
 
-            /* no IP_RECVERR on the socket: the error is fatal */
+            /* no errqueue on the socket: the error is fatal */
 
             c->write->error = 1;
             s3_log_error(S3_LOG_ERR, c->log, err, "sendmsg() failed");

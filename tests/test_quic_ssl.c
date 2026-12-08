@@ -4,6 +4,7 @@
 
 #include <openssl/x509v3.h>
 
+#include <fcntl.h>
 #include <unistd.h>
 
 #include "s3_quic_tls_helper.h"
@@ -245,6 +246,54 @@ s3_test_env_done(s3_test_env_t *env)
         s3_destroy_pool(env->pool);
         env->pool = NULL;
     }
+}
+
+static int
+test_connid_bounds(void)
+{
+    u_char                      cert[4096], key[4096], big[S3_QUIC_CID_LEN_MAX + 1];
+    size_t                      cert_len, key_len;
+    s3_quic_new_conn_id_frame_t f;
+    s3_str_t                    id;
+
+    static s3_test_env_t env;
+
+    s3_test_tls_log_init();
+
+    S3_ASSERT(s3_test_tls_gen_cert(cert, &cert_len, key, &key_len) == 0);
+    S3_ASSERT(s3_test_env_init(&env, cert, cert_len, key, key_len) == S3_OK);
+
+    /* the connection id longer than its storage refuses before the copy */
+
+    s3_memset(big, 0x5a, sizeof(big));
+    id.data = big;
+    id.len = sizeof(big);
+
+    S3_ASSERT(s3_quic_create_client_id(&env.conn, &id, 7, NULL) == NULL);
+
+    /*
+     * the sequence number repeated with another connection id is a
+     * protocol violation whatever the bytes are: the zero in the lead
+     * of both ids must not pass them for the same (the strncmp of the
+     * port stopped at it, the reference compares the memory)
+     */
+
+    s3_memzero(&f, sizeof(f));
+    f.seqnum = 1;
+    f.len = 8;
+    f.cid[0] = 0x00;
+    s3_memset(f.cid + 1, 0x41, 7);
+
+    S3_ASSERT(s3_quic_handle_new_connection_id_frame(&env.conn, &f) == S3_OK);
+
+    f.cid[1] = 0x42;
+
+    S3_ASSERT(s3_quic_handle_new_connection_id_frame(&env.conn, &f) == S3_ERROR);
+    S3_ASSERT(env.qc.error == S3_QUIC_ERR_PROTOCOL_VIOLATION);
+
+    s3_test_env_done(&env);
+
+    return s3_test_failures;
 }
 
 static int
@@ -1043,6 +1092,104 @@ test_ssl_ticket_key_file(void)
  *                                          verdict error (unknown ca)
  */
 
+/*
+ * the full write behind the ticket cache swap: the regular file takes
+ * the whole length, the filled non-blocking pipe reports the failure
+ * (the truncating write would have ridden the rename over the good
+ * cache), the bad fd refuses
+ */
+
+static int
+test_ssl_write_full(void)
+{
+    char big[256 * 1024];
+    char path[] = "/tmp/s3wfullXXXXXX";
+    int  fds[2], fd;
+    int  i;
+
+    for (i = 0; i < (int)sizeof(big); i++) {
+        big[i] = (char)(i * 31 + 7);
+    }
+
+    /* the small pipe write the reader takes back whole */
+
+    S3_ASSERT(pipe(fds) == 0);
+    S3_ASSERT(s3_ssl_write_full(fds[1], big, 4096) == 0);
+
+    {
+        char   back[4096];
+        size_t off = 0;
+
+        while (off < sizeof(back)) {
+
+            ssize_t r = read(fds[0], back + off, sizeof(back) - off);
+
+            if (r <= 0) {
+                break;
+            }
+
+            off += (size_t)r;
+        }
+
+        S3_ASSERT(off == sizeof(back));
+        S3_ASSERT(memcmp(back, big, sizeof(back)) == 0);
+    }
+
+    (void)close(fds[0]);
+    (void)close(fds[1]);
+
+    /* the short-write shape: the undrained non-blocking pipe fills at
+     * the capacity (the 64k default), the helper reports the failure
+     * instead of riding the truncated remainder on */
+
+    S3_ASSERT(pipe(fds) == 0);
+
+    {
+        int fl = fcntl(fds[1], F_GETFL);
+
+        S3_ASSERT(fl != -1);
+        S3_ASSERT(fcntl(fds[1], F_SETFL, fl | O_NONBLOCK) != -1);
+    }
+
+    S3_ASSERT(s3_ssl_write_full(fds[1], big, sizeof(big)) == -1);
+
+    (void)close(fds[0]);
+    (void)close(fds[1]);
+
+    /* the regular file: the whole length lands past the pipe capacity
+     * (the write shapes that never hit this suite get the length pin) */
+
+    fd = mkstemp(path);
+    S3_ASSERT(fd != -1);
+
+    S3_ASSERT(s3_ssl_write_full(fd, big, sizeof(big)) == 0);
+    S3_ASSERT(lseek(fd, 0, SEEK_END) == (off_t)sizeof(big));
+
+    (void)close(fd);
+    (void)unlink(path);
+
+    /* the bad fd refuses */
+
+    S3_ASSERT(s3_ssl_write_full(-1, big, 16) == -1);
+
+    return s3_test_failures;
+}
+
+/*
+ * the client certificates of the server (the phase 3): the
+ * handshake-level unit — the server arms the client-cert policy
+ * (the CA file), the client presents the pair or stays keyless:
+ *
+ *   require + the ca-signed leaf        -> the handshake lives,
+ *                                          the verdict is clean
+ *   require + the keyless client        -> the handshake dies
+ *   optional + the keyless client       -> the handshake lives,
+ *                                          the verdict declined
+ *   optional + the foreign-signed leaf  -> the handshake lives
+ *                                          (the record-only), the
+ *                                          verdict error (unknown ca)
+ */
+
 static int
 test_server_client_cert(void)
 {
@@ -1229,8 +1376,10 @@ s3_test_quic_ssl(void)
 
     test_ssl_create();
     test_ssl_ticket_key_file();
+    test_ssl_write_full();
     test_quic_tls_handshake();
     test_transport_params_roundtrip();
+    test_connid_bounds();
     test_client_verify();
     test_server_client_cert();
 

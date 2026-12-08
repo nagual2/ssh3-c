@@ -140,8 +140,9 @@ test_resolve_override(void)
         return s3_test_failures;
     }
 
-    /* the override serves verbatim (already canonical here), the
-     * unresolvable session name falls back to the daemon identity */
+    /* the override does not replace the session identity (SF-1): the
+     * unresolvable session name leaves no lawful drop target, the
+     * override alone refuses the session */
 
     real = realpath(dir, NULL);
     S3_ASSERT(real != NULL);
@@ -157,25 +158,39 @@ test_resolve_override(void)
     snprintf(want, sizeof(want), "%s", real);
     free(real);
 
+    memset(jail, 0, sizeof(jail));
     S3_ASSERT(s3_ssh3_sftp_jail_resolve(dir, "s3jail-nobody-xyz", jail, sizeof(jail), name,
-                                        sizeof(name), &uid, &gid) == S3_OK);
-    S3_ASSERT(s3_test_jail_is(jail, want));
+                                        sizeof(name), &uid, &gid) == S3_DECLINED);
     S3_ASSERT(name[0] == '\0');
-    S3_ASSERT(uid == (uint32_t)getuid());
-    S3_ASSERT(gid == (uint32_t)getgid());
 
-    /* the symlinked override resolves to the canonical jail root */
+    /* the symlinked override refuses the same way */
 
     snprintf(link, sizeof(link), "%s.lnk", dir);
 
     S3_ASSERT(symlink(dir, link) == 0);
 
-    memset(jail, 0, sizeof(jail));
     S3_ASSERT(s3_ssh3_sftp_jail_resolve(link, "s3jail-nobody-xyz", jail, sizeof(jail), name,
-                                        sizeof(name), &uid, &gid) == S3_OK);
-    S3_ASSERT(s3_test_jail_is(jail, want));
+                                        sizeof(name), &uid, &gid) == S3_DECLINED);
 
-    unlink(link);
+    (void)unlink(link);
+
+    /* the override still serves the resolvable session identity: the
+     * jail is the override, the drop rides the passwd entry */
+
+    {
+        struct passwd *pw = getpwuid(geteuid());
+
+        if (pw != NULL && pw->pw_name != NULL && pw->pw_dir != NULL && *pw->pw_dir != '\0') {
+
+            S3_ASSERT(s3_ssh3_sftp_jail_resolve(dir, pw->pw_name, jail, sizeof(jail), name,
+                                                sizeof(name), &uid, &gid) == S3_OK);
+            S3_ASSERT(s3_test_jail_is(jail, want));
+            S3_ASSERT(s3_test_jail_is(name, pw->pw_name));
+            S3_ASSERT(uid == (uint32_t)pw->pw_uid);
+            S3_ASSERT(gid == (uint32_t)pw->pw_gid);
+        }
+    }
+
     s3_test_rmtree(dir);
 
     return s3_test_failures;
@@ -295,6 +310,12 @@ test_drop_and_lexical(void)
 {
     uint32_t uid = (uint32_t)getuid();
     uint32_t gid = (uint32_t)getgid();
+
+    /* a drop to uid 0 is no drop (SF-1): the target of zero refuses
+     * (under an unprivileged runner the setuid(0) fails with EPERM,
+     * the verdict is the same error) */
+
+    S3_ASSERT(s3_ssh3_sftp_jail_drop(0, gid) == S3_ERROR);
 
     /* the permanent drop: the identity of an unprivileged drop does
      * not change, and the restore of the root stays impossible */

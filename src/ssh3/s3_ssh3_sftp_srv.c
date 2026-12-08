@@ -921,6 +921,20 @@ s3_srv_open(s3_ssh3_sftp_srv_t *t, uint32_t id, const s3_str_t *body)
         fl |= O_CREAT;
     }
 
+    /* the EXCL rides the CREAT only (SF-4): the create-or-fail
+       semantic maps to O_EXCL, alone it is a malformed request -
+       the unmapped flag let CREAT|EXCL|TRUNC truncate an existing
+       file silently */
+
+    if (pflags & S3_SSH3_SFTP_FXF_EXCL) {
+
+        if (!(pflags & S3_SSH3_SFTP_FXF_CREAT)) {
+            return s3_srv_reply_status(t, id, S3_SSH3_SFTP_FX_BAD_MESSAGE);
+        }
+
+        fl |= O_EXCL;
+    }
+
     if (pflags & S3_SSH3_SFTP_FXF_TRUNC) {
         fl |= O_TRUNC;
     }
@@ -1648,4 +1662,28 @@ s3_srv_dispatch(s3_ssh3_sftp_srv_t *t, s3_ssh3_sftp_pkt_t *pkt)
     }
 
     return s3_srv_reply_status(t, id, S3_SSH3_SFTP_FX_OP_UNSUPPORTED);
+}
+
+/*
+ * the teardown of the channel death (SF-2): the handles serve until
+ * the client CLOSE rides in, a dropped channel never sends it - the
+ * free releases every open descriptor, the caller destroys the pool
+ * afterwards
+ */
+
+void
+s3_ssh3_sftp_srv_free(s3_ssh3_sftp_srv_t *t)
+{
+    uint32_t i;
+
+    if (t == NULL) {
+        return;
+    }
+
+    for (i = 0; i < S3_SSH3_SFTP_SRV_HANDLES; i++) {
+
+        if (t->handles[i].fd >= 0 || t->handles[i].dir != NULL) {
+            s3_srv_handle_release(&t->handles[i]);
+        }
+    }
 }

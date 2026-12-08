@@ -26,6 +26,14 @@
 
 #define S3_MAX_SIZE_T_VALUE ((size_t) - 1)
 
+/*
+ * the signed maximum of off_t, the value the reference generates for
+ * NGX_MAX_SIZE_T_VALUE (auto/types/sizeof); the size_t maximum casts
+ * to a negative off_t
+ */
+
+#define S3_MAX_OFF_T_VALUE 9223372036854775807LL
+
 typedef struct {
     struct iovec *iovs;
     s3_uint_t     count;

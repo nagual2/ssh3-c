@@ -45,6 +45,16 @@ typedef struct {
      * connection lives
      */
     unsigned discarded : 1;
+
+    /*
+     * ssh3-c (B21): the unsent tail of a control/decoder instruction
+     * parked while the stream flow window is closed; the write
+     * handler flushes it on the event the quic layer posts when the
+     * peer grants credit.  the SETTINGS frame is the largest message
+     * (48 bytes of varints), the tail holds a few of them
+     */
+    u_char tail[2 * S3_H3_VARLEN_INT_LEN * 6];
+    size_t tail_len;
 } s3_h3_uni_stream_t;
 
 /*
@@ -59,7 +69,8 @@ static void             s3_h3_close_uni_stream(s3_connection_t *c);
 static void             s3_h3_uni_read_handler(s3_event_t *rev);
 static void             s3_h3_uni_discard_read_handler(s3_event_t *rev);
 static void             s3_h3_uni_dummy_read_handler(s3_event_t *rev);
-static void             s3_h3_uni_dummy_write_handler(s3_event_t *wev);
+static void             s3_h3_uni_write_handler(s3_event_t *wev);
+static s3_int_t         s3_h3_park_uni_send(s3_connection_t *c, u_char *p, size_t n);
 static void             s3_h3_cleanup_session(void *data);
 static s3_int_t         s3_h3_uni_index(s3_connection_t *pc, uint64_t type, unsigned incoming);
 static s3_connection_t *s3_h3_uni_parent(s3_connection_t *c);
@@ -174,7 +185,7 @@ s3_h3_init_uni_stream(s3_connection_t *c)
     c->write->data = us;
 
     c->read->handler = s3_h3_uni_read_handler;
-    c->write->handler = s3_h3_uni_dummy_write_handler;
+    c->write->handler = s3_h3_uni_write_handler;
 
     /*
      * the app-level read arming, the s3 analog of the reference
@@ -341,7 +352,15 @@ s3_h3_uni_read_handler(s3_event_t *rev)
         b.last = buf + n;
 
         h3c = s3_h3_get_session(us->parent);
+
+        /*
+         * the received payload side of the flood ratio (the reference
+         * charges the same counter): the bytes the session sent on
+         * its own control streams stay on the total side only
+         */
+
         h3c->total_bytes += n;
+        h3c->payload_bytes += n;
 
         if (s3_h3_check_flood(us->parent) != S3_OK) {
             s3_h3_close_uni_stream(c);
@@ -489,15 +508,80 @@ s3_h3_uni_dummy_read_handler(s3_event_t *rev)
 }
 
 static void
-s3_h3_uni_dummy_write_handler(s3_event_t *wev)
+s3_h3_uni_write_handler(s3_event_t *wev)
 {
+    ssize_t             m;
+    s3_connection_t    *c;
+    s3_h3_uni_stream_t *us;
+
     /*
      * the reference re-arms the write event here
      * (ngx_handle_write_event()); the ssh3 write event stays armed
-     * and the quic layer posts it, nothing to do
+     * and the quic layer posts it - this handler flushes the parked
+     * send tail (B21) when the peer grants the stream credit
+     * (s3_quic_handle_max_stream_data_frame())
      */
 
-    (void)wev;
+    us = wev->data;
+
+    if (us == NULL || us->tail_len == 0) {
+        return;
+    }
+
+    c = us->c;
+
+    s3_log_debug1(S3_LOG_DEBUG_EVENT, c->log, 0, "http3 uni tail flush:%uz", us->tail_len);
+
+    if (wev->error) {
+
+        /* the stream is gone, the tail dies with the session */
+
+        us->tail_len = 0;
+        return;
+    }
+
+    m = s3_quic_stream_send(c, us->tail, us->tail_len);
+
+    if (m == (ssize_t)S3_AGAIN) {
+        return;
+    }
+
+    if (m < 0) {
+        s3_log_error(S3_LOG_ERR, c->log, 0, "http3 uni tail send failed");
+
+        us->tail_len = 0;
+        return;
+    }
+
+    us->tail_len -= (size_t)m;
+    s3_memmove(us->tail, us->tail + m, us->tail_len);
+}
+
+static s3_int_t
+s3_h3_park_uni_send(s3_connection_t *c, u_char *p, size_t n)
+{
+    s3_h3_uni_stream_t *us;
+
+    /*
+     * ssh3-c (B21): the contract of the uni senders - the message
+     * either went out whole, sits parked for the write event, or the
+     * failure is fatal; the parked tail never finalizes the
+     * connection for a resumable send
+     */
+
+    us = c->write->data;
+
+    if (us == NULL || n > sizeof(us->tail) - us->tail_len) {
+        return S3_ERROR;
+    }
+
+    s3_memcpy(us->tail + us->tail_len, p, n);
+    us->tail_len += n;
+
+    s3_log_debug2(S3_LOG_DEBUG_EVENT, c->log, 0, "http3 uni send parked:%uz, tail:%uz", n,
+                  us->tail_len);
+
+    return S3_OK;
 }
 
 s3_connection_t *
@@ -542,7 +626,7 @@ s3_h3_get_uni_stream(s3_connection_t *c, s3_uint_t type)
     sc->write->data = us;
 
     sc->read->handler = s3_h3_uni_dummy_read_handler;
-    sc->write->handler = s3_h3_uni_dummy_write_handler;
+    sc->write->handler = s3_h3_uni_write_handler;
 
     sc->read->active = 1;
     sc->write->active = 1;
@@ -558,8 +642,29 @@ s3_h3_get_uni_stream(s3_connection_t *c, s3_uint_t type)
 
     m = s3_quic_stream_send(sc, buf, n);
 
-    if (m != (ssize_t)n) {
+    if (m == (ssize_t)S3_AGAIN) {
+
+        /* the stream window is closed, nothing went out */
+
+        m = 0;
+
+    } else if (m < 0) {
         goto failed;
+    }
+
+    if ((size_t)m < n) {
+
+        /*
+         * ssh3-c (B21): a short send is the closed flow window too -
+         * the accepted prefix rides the quic stream buffer, the tail
+         * parks on the stream and the write handler flushes it when
+         * the peer grants credit; the type byte of a fresh stream
+         * may only park, never tear the session down
+         */
+
+        if (s3_h3_park_uni_send(sc, buf + m, n - (size_t)m) != S3_OK) {
+            goto failed;
+        }
     }
 
     if (h3c->ctx != NULL) {
@@ -604,7 +709,13 @@ s3_h3_send_settings(s3_connection_t *c)
     /*
      * ssh3-c: the reference sends h3scf->max_table_capacity and
      * h3scf->max_blocked_streams; the server branch carries no dynamic
-     * tables (s3_h3_set_param() logs the capacity), both are zero
+     * tables (s3_h3_set_param() logs the capacity), both are zero.
+     * SETTINGS_QPACK_MAX_FIELD_SECTION_SIZE is not advertised (the
+     * RFC 9114 default is unlimited) and the peer's advertised value
+     * is not enforced on the outbound responses: they are a handful
+     * of tiny fields, the enforcement would plumb the peer limit
+     * into the response encoder, the inbound sections ride the fixed
+     * parser limits instead (s3_h3_parse.c)
      */
 
     n = (size_t)s3_h3_encode_varlen_int(NULL, S3_H3_PARAM_MAX_TABLE_CAPACITY);
@@ -624,8 +735,28 @@ s3_h3_send_settings(s3_connection_t *c)
 
     m = s3_quic_stream_send(cc, buf, n);
 
-    if (m != (ssize_t)n) {
+    if (m == (ssize_t)S3_AGAIN) {
+
+        /* the stream window is closed, nothing went out */
+
+        m = 0;
+
+    } else if (m < 0) {
         goto failed;
+    }
+
+    if ((size_t)m < n) {
+
+        /*
+         * ssh3-c (B21): a short send is the closed flow window too -
+         * the tail parks on the stream and the write handler flushes
+         * it when the peer grants credit; the settings never tear
+         * the own session down
+         */
+
+        if (s3_h3_park_uni_send(cc, buf + m, n - (size_t)m) != S3_OK) {
+            goto failed;
+        }
     }
 
     return S3_OK;
@@ -670,8 +801,21 @@ s3_h3_send_goaway(s3_connection_t *c, uint64_t id)
 
     m = s3_quic_stream_send(cc, buf, n);
 
-    if (m != (ssize_t)n) {
+    if (m == (ssize_t)S3_AGAIN) {
+        m = 0;
+
+    } else if (m < 0) {
         goto failed;
+    }
+
+    if ((size_t)m < n) {
+
+        /* ssh3-c (B21): the resumable send parks the tail, the
+         * goaway rides the write event then */
+
+        if (s3_h3_park_uni_send(cc, buf + m, n - (size_t)m) != S3_OK) {
+            goto failed;
+        }
     }
 
     /*
@@ -721,8 +865,20 @@ s3_h3_send_ack_section(s3_connection_t *c, s3_uint_t stream_id)
 
     m = s3_quic_stream_send(dc, buf, n);
 
-    if (m != (ssize_t)n) {
+    if (m == (ssize_t)S3_AGAIN) {
+        m = 0;
+
+    } else if (m < 0) {
         goto failed;
+    }
+
+    if ((size_t)m < n) {
+
+        /* ssh3-c (B21): the resumable send parks the tail */
+
+        if (s3_h3_park_uni_send(dc, buf + m, n - (size_t)m) != S3_OK) {
+            goto failed;
+        }
     }
 
     return S3_OK;
@@ -765,8 +921,20 @@ s3_h3_send_cancel_stream(s3_connection_t *c, s3_uint_t stream_id)
 
     m = s3_quic_stream_send(dc, buf, n);
 
-    if (m != (ssize_t)n) {
+    if (m == (ssize_t)S3_AGAIN) {
+        m = 0;
+
+    } else if (m < 0) {
         goto failed;
+    }
+
+    if ((size_t)m < n) {
+
+        /* ssh3-c (B21): the resumable send parks the tail */
+
+        if (s3_h3_park_uni_send(dc, buf + m, n - (size_t)m) != S3_OK) {
+            goto failed;
+        }
     }
 
     return S3_OK;
@@ -808,8 +976,20 @@ s3_h3_send_inc_insert_count(s3_connection_t *c, s3_uint_t inc)
 
     m = s3_quic_stream_send(dc, buf, n);
 
-    if (m != (ssize_t)n) {
+    if (m == (ssize_t)S3_AGAIN) {
+        m = 0;
+
+    } else if (m < 0) {
         goto failed;
+    }
+
+    if ((size_t)m < n) {
+
+        /* ssh3-c (B21): the resumable send parks the tail */
+
+        if (s3_h3_park_uni_send(dc, buf + m, n - (size_t)m) != S3_OK) {
+            goto failed;
+        }
     }
 
     return S3_OK;

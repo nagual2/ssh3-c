@@ -200,6 +200,7 @@ if(WIN32)
         test_ssh3_message
         test_ssh3_request
         test_ssh3_channel
+        test_ssh3_frame
         test_ssh3_conversation
         test_ssh3_dgram
         test_ssh3_forward
@@ -619,6 +620,7 @@ set(S3_TESTS
     test_ssh3_message
     test_ssh3_request
     test_ssh3_channel
+    test_ssh3_frame
     test_ssh3_compress
     test_ssh3_conversation
     test_ssh3_dgram

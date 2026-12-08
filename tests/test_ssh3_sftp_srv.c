@@ -380,6 +380,33 @@ s3_test_name_in(const s3_str_t *names, uint32_t count, const char *what)
     return 0;
 }
 
+/* the open descriptors of this process (the /proc/self/fd entries) */
+
+static int
+s3_test_fd_count(void)
+{
+    DIR           *d = opendir("/proc/self/fd");
+    struct dirent *e;
+    int            n = 0;
+
+    if (d == NULL) {
+        return -1;
+    }
+
+    while ((e = readdir(d)) != NULL) {
+
+        if (e->d_name[0] == '.') {
+            continue;
+        }
+
+        n++;
+    }
+
+    (void)closedir(d);
+
+    return n;
+}
+
 static int
 s3_test_sftp_srv(void)
 {
@@ -926,6 +953,90 @@ s3_test_sftp_srv(void)
         s3_test_rpc(&srv_root, req, n, id, S3_SSH3_SFTP_NAME, &pkt);
         S3_ASSERT(s3_test_name1_of(&pkt, &path) == 0);
         S3_ASSERT(s3_test_str_is(&path, "/outside"));
+    }
+
+    /* ---------------- 14. the EXCL flag mapping (SF-4) ---------------- */
+
+    {
+        s3_str_t s_fresh = s3_test_str("fresh-excl.txt");
+
+        /* CREAT|EXCL on the existing file is the EEXIST verdict, the
+           TRUNC alone must not ride it: the silent truncate of the
+           existing file was the defect */
+
+        id++;
+        n = S3_TEST_BUILD(s3_ssh3_sftp_encode_open, req, id, &s_hello,
+                          S3_SSH3_SFTP_FXF_WRITE | S3_SSH3_SFTP_FXF_CREAT | S3_SSH3_SFTP_FXF_TRUNC |
+                              S3_SSH3_SFTP_FXF_EXCL,
+                          &zero);
+        s3_test_expect_status(&srv, req, n, id, S3_SSH3_SFTP_FX_FAILURE, &pkt);
+
+        (void)snprintf(p1, sizeof(p1), "%s/hello.txt", jail);
+        S3_ASSERT(stat(p1, &st) == 0);
+        S3_ASSERT(st.st_size == 11); /* the content survived the EXCL open */
+
+        /* EXCL without CREAT is a malformed request, no open at all */
+
+        id++;
+        n = S3_TEST_BUILD(s3_ssh3_sftp_encode_open, req, id, &s_hello, S3_SSH3_SFTP_FXF_EXCL,
+                          &zero);
+        s3_test_expect_status(&srv, req, n, id, S3_SSH3_SFTP_FX_BAD_MESSAGE, &pkt);
+
+        /* CREAT|EXCL on the fresh name creates (the lawful EXCL use) */
+
+        id++;
+        n = S3_TEST_BUILD(s3_ssh3_sftp_encode_open, req, id, &s_fresh,
+                          S3_SSH3_SFTP_FXF_WRITE | S3_SSH3_SFTP_FXF_CREAT | S3_SSH3_SFTP_FXF_EXCL,
+                          &zero);
+        s3_test_expect_handle(&srv, req, n, id, hw, &pkt);
+        h = s3_test_handle_at(hw);
+
+        id++;
+        n = S3_TEST_BUILD(s3_ssh3_sftp_encode_close, req, id, &h);
+        s3_test_expect_status(&srv, req, n, id, S3_SSH3_SFTP_FX_OK, &pkt);
+    }
+
+    /* ---------------- 15. the free of the teardown (SF-2) ---------------- */
+
+    {
+        s3_ssh3_sftp_srv_t srv4;
+        int                base, mid;
+        uint32_t           k;
+
+        S3_ASSERT(s3_test_make_srv(&srv4, pool, jail) == S3_OK);
+
+        n = S3_TEST_BUILD(s3_ssh3_sftp_encode_init, req, 3);
+        S3_ASSERT(s3_ssh3_sftp_srv_input(&srv4, req, n) == S3_OK);
+        (void)s3_test_collect(&srv4, s3_test_rep, sizeof(s3_test_rep));
+
+        base = s3_test_fd_count();
+        S3_ASSERT(base >= 0);
+
+        /* one file handle and one directory handle stay open */
+
+        id++;
+        n = S3_TEST_BUILD(s3_ssh3_sftp_encode_open, req, id, &s_hello, S3_SSH3_SFTP_FXF_READ,
+                          &zero);
+        s3_test_expect_handle(&srv4, req, n, id, hp, &pkt);
+
+        id++;
+        n = S3_TEST_BUILD(s3_ssh3_sftp_encode_opendir, req, id, &s_sub);
+        s3_test_expect_handle(&srv4, req, n, id, hd, &pkt);
+
+        mid = s3_test_fd_count();
+        S3_ASSERT(mid == base + 2);
+
+        /* the teardown free releases every slot: the channel death
+           without the client CLOSE must not leak the descriptors */
+
+        s3_ssh3_sftp_srv_free(&srv4);
+
+        for (k = 0; k < S3_SSH3_SFTP_SRV_HANDLES; k++) {
+            S3_ASSERT(srv4.handles[k].fd == -1);
+            S3_ASSERT(srv4.handles[k].dir == NULL);
+        }
+
+        S3_ASSERT(s3_test_fd_count() == base);
     }
 
     /* ---------------- the cleanup ---------------- */

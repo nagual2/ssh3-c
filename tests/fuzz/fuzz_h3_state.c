@@ -22,6 +22,7 @@
 #include <s3_core.h>
 
 #include <s3_h3.h>
+#include <s3_h3_table.h>
 
 #include "s3_fuzz.h"
 
@@ -204,6 +205,17 @@ s3_fuzz_env_init(s3_fuzz_env_t *e)
 static void
 s3_fuzz_env_done(s3_fuzz_env_t *e)
 {
+    /*
+     * the session is laid out by hand here (no s3_h3_init_session, so
+     * no pool cleanup handler of the library): the dynamic table rides
+     * the raw allocator since the pass 5 review, the hand-made teardown
+     * releases it by hand too - the leak otherwise meets LeakSanitizer
+     */
+
+    if (e->h3c != NULL) {
+        s3_h3_cleanup_table(e->h3c);
+    }
+
     while (e->nstreams > 0) {
         s3_destroy_pool(e->streams[--e->nstreams]);
     }

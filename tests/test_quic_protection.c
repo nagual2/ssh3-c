@@ -169,6 +169,16 @@ test_seal_open(void)
 
     S3_ASSERT(s3_quic_crypto_open(&dec, &out, nonce, &in, &a, &s3_test_log) == S3_ERROR);
 
+    /* the input shorter than the authentication tag refuses: the tag
+     * subtraction would wrap the length below the buffer */
+
+    in.len = S3_QUIC_TAG_LEN - 1;
+    in.data = ct;
+    out.len = sizeof(rt);
+    out.data = rt;
+
+    S3_ASSERT(s3_quic_crypto_open(&dec, &out, nonce, &in, &a, &s3_test_log) == S3_ERROR);
+
     s3_quic_crypto_cleanup(&enc);
     s3_quic_crypto_cleanup(&dec);
 
@@ -338,6 +348,18 @@ test_initial_packet_roundtrip(void)
     S3_ASSERT(largest == 0);
     S3_ASSERT(rx.payload.len == (ssize_t)sizeof(payload));
     S3_ASSERT(s3_memcmp(rx.payload.data, payload, sizeof(payload)) == 0);
+
+    /* the payload shorter than the header protection sample refuses:
+     * the sample reads sixteen bytes from the offset (4 - num_len) of
+     * the packet number and payload (RFC 9001, 5.4.2) */
+
+    pkt.payload.len = 1;
+    res.len = sizeof(resbuf);
+    res.data = resbuf;
+
+    S3_ASSERT(s3_quic_encrypt(&pkt, &res) == S3_ERROR);
+
+    pkt.payload.len = sizeof(payload);
 
     /* tampered ciphertext is declined */
 

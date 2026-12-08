@@ -40,6 +40,17 @@ s3_create_pool(size_t size, s3_log_t *log)
 #endif
     }
 
+    /*
+     * the pool smaller than its header has no room at all: the end
+     * would land behind the last pointer and the room would wrap
+     * (the pass 5 review K-1)
+     */
+
+    if (size < S3_MIN_POOL_SIZE) {
+        s3_log_error(S3_LOG_ALERT, log, 0, "s3_create_pool() too small size");
+        return NULL;
+    }
+
     p = s3_memalign(S3_POOL_ALIGNMENT, size, log);
     if (p == NULL) {
         return NULL;

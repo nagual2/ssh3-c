@@ -308,6 +308,122 @@ s3_test_pump(s3_test_env_t *env)
     s3_event_process_posted(&env->ctx, &env->ctx.posted_events);
 }
 
+/*
+ * the flow-limited scene (B21): the server send budget per stream is
+ * smaller than its own SETTINGS frame, the client grants the stream
+ * window in small steps - the settings send comes back short, the
+ * unsent tail parks on the stream and the session must survive until
+ * the window opens; a resumable send never finalizes the connection
+ */
+
+static s3_test_env_t s3_test_h3_flow;
+
+static void
+s3_test_accept_flow(s3_connection_t *c)
+{
+    s3_test_h3_flow.server = c;
+
+    s3_quic_run(c, &s3_test_h3_flow.srv_conf);
+}
+
+static int
+s3_test_h3_uni_flow(void)
+{
+    int                   i;
+    s3_connection_t      *cli, *server;
+    s3_h3_session_t      *h3c_cli, *h3c_srv;
+    s3_quic_connection_t *qc_cli, *qc_srv;
+    s3_test_env_t        *env = &s3_test_h3_flow;
+
+    S3_ASSERT(s3_test_env_init(env) == S3_OK);
+
+    /*
+     * the budget of 4 is smaller than the 6-byte SETTINGS frame the
+     * server sends right behind the stream type byte; the client
+     * window of 8 keeps the MAX_STREAM_DATA grants coming early
+     */
+
+    env->srv_conf.stream_buffer_size = 4;
+    env->cli_conf.stream_buffer_size = 8;
+    env->ul.handler = s3_test_accept_flow;
+
+    /* the client dials the server */
+
+    S3_ASSERT(s3_quic_connect(env->cli, &env->cli_conf) == S3_OK);
+
+    qc_cli = s3_quic_get_connection(env->cli);
+    S3_ASSERT(qc_cli != NULL);
+
+    /* the pump: the handshake completes on both sides */
+
+    for (i = 0; i < S3_TEST_PUMP_LIMIT; i++) {
+        s3_test_pump(env);
+
+        if (env->server != NULL && env->server->ssl != NULL && env->server->ssl->handshaked &&
+            env->cli->ssl != NULL && env->cli->ssl->handshaked) {
+            break;
+        }
+    }
+
+    S3_ASSERT(i < S3_TEST_PUMP_LIMIT);
+
+    server = env->server;
+    cli = env->cli;
+
+    qc_srv = s3_quic_get_connection(server);
+    S3_ASSERT(qc_srv != NULL);
+
+    /* the sessions: the server settings send rides the closed flow
+     * window, the tail parks - the session bring-up stays clean */
+
+    S3_ASSERT(s3_h3_init_session(server) == S3_OK);
+    S3_ASSERT(s3_h3_init_session(cli) == S3_OK);
+
+    h3c_cli = s3_h3_get_session(cli);
+    h3c_srv = s3_h3_get_session(server);
+
+    S3_ASSERT(h3c_cli != NULL && h3c_srv != NULL);
+
+    S3_ASSERT(qc_srv->closing == 0);
+    S3_ASSERT(qc_cli->closing == 0);
+
+    /*
+     * the parked tail flushes once the window opens: the client side
+     * collects the whole control exchange of the server (the type
+     * byte plus the 6-byte SETTINGS frame plus the encoder and
+     * decoder type bytes)
+     */
+
+    for (i = 0; i < S3_TEST_PUMP_LIMIT; i++) {
+        s3_test_pump(env);
+
+        if (h3c_cli->payload_bytes >= 9) {
+            break;
+        }
+    }
+
+    S3_ASSERT(i < S3_TEST_PUMP_LIMIT);
+    S3_ASSERT(qc_srv->closing == 0 && qc_cli->closing == 0);
+
+    /* the clean close of the scene */
+
+    s3_quic_finalize_connection(cli, S3_H3_ERR_NO_ERROR, "flow test done");
+
+    for (i = 0; i < S3_TEST_PUMP_LIMIT; i++) {
+        s3_test_pump(env);
+
+        if (cli->udp == NULL && server->udp == NULL) {
+            break;
+        }
+    }
+
+    S3_ASSERT(i < S3_TEST_PUMP_LIMIT);
+
+    s3_test_env_done(env);
+
+    return s3_test_failures;
+}
+
 static int
 s3_test_h3_uni(void)
 {
@@ -422,7 +538,15 @@ s3_test_h3_uni(void)
 
     S3_ASSERT(h3c_cli->total_bytes > 0);
     S3_ASSERT(h3c_srv->total_bytes > 0);
-    S3_ASSERT(h3c_cli->payload_bytes == 0);
+
+    /*
+     * the flood accounting: the bytes received on the peer uni
+     * streams ride the payload side of the ratio, the control bytes
+     * the session sent itself stay on the total side only
+     */
+
+    S3_ASSERT(h3c_cli->payload_bytes > 0);
+    S3_ASSERT(h3c_srv->payload_bytes > 0);
     S3_ASSERT(qc_cli->closing == 0 && qc_srv->closing == 0);
 
     /*
@@ -463,6 +587,17 @@ s3_test_h3_uni(void)
     S3_ASSERT(qc_cli->closing == 0 && qc_srv->closing == 0);
 
     /*
+     * 3b. the flood gate: the legit exchange rides far below the
+     *     ratio, the simulated overhang (9 MiB of control bytes
+     *     against ~9 bytes of the peer payload) fires it
+     */
+
+    S3_ASSERT(s3_h3_check_flood(cli) == S3_OK);
+
+    h3c_cli->total_bytes = 9 * 1048576;
+    S3_ASSERT(s3_h3_check_flood(cli) != S3_OK);
+
+    /*
      * 4. the clean close: the client finalizes with NO_ERROR, both
      *    quic connections complete the teardown without the idle
      *    timeouts (c->udp is reset when the quic close completes)
@@ -480,6 +615,10 @@ s3_test_h3_uni(void)
     S3_ASSERT(i < S3_TEST_PUMP_LIMIT);
 
     s3_test_env_done(env);
+
+    /* the flow-limited scene rides the same process, one cleanup */
+
+    s3_test_h3_uni_flow();
 
     OPENSSL_cleanup();
 

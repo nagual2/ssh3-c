@@ -630,6 +630,13 @@ s3_srv_report(const char *fmt, ...)
         return;
     }
 
+    /* the truncated report answers the would-be size: the clamp
+     * keeps the tail indexing inside the buffer (S1) */
+
+    if ((size_t)n >= sizeof(line)) {
+        n = (int)(sizeof(line) - 1);
+    }
+
     /* one report, one line: the core log appends its own LF */
     if (line[n - 1] == '\n') {
         line[--n] = '\0';
@@ -1276,12 +1283,24 @@ static unsigned s3_srv_reverse_datagram_route(s3_connection_t *c, const u_char *
 
 static void s3_srv_reverse_request(s3_srv_h3_channel_t *ch, const s3_str_t *payload);
 
+/* the authenticated verdict of the datagram connection (S5), the
+ * definition rides below the preauth table */
+
+static unsigned s3_srv_conn_authenticated(s3_connection_t *c);
+
 static void
 s3_srv_datagram_echo(s3_connection_t *c, s3_chain_t *data)
 {
     u_char     *buf;
     size_t      len;
     s3_chain_t *cl;
+
+    /* S5: the connection without the completed CONNECT verdict rides
+     * no route and no echo either - its datagrams die here */
+
+    if (!s3_srv_conn_authenticated(c)) {
+        return;
+    }
 
     if (s3_srv_reverse.listeners == 0 && s3_srv_h3_udp_fwd == NULL) {
 
@@ -1415,6 +1434,16 @@ typedef struct {
     size_t authority_len;
     u_char scheme[16];
     size_t scheme_len;
+
+    /*
+     * the connection carried a CONNECT verdict of 200: the datagram
+     * gate of S5.  The flag survives the next CONNECT of the same
+     * connection (the multiplexer opens a conversation per session):
+     * the verdict of the newcomer must not switch the datagrams of
+     * the sessions already running, whatever it turns out to be
+     */
+
+    unsigned authed;
 
     u_char out[512]; /* the response tail pending on the send window */
     size_t out_len;
@@ -1602,6 +1631,7 @@ struct s3_srv_h3_channel_s {
     u_char                 *fwd_out; /* the socket bytes awaiting the 94 send */
     size_t                  fwd_out_cap;
     size_t                  fwd_out_len;
+    u_char                 *fwd_frame;      /* the 94 frame under construction (S12) */
     size_t                  fwd_frame_sent; /* the partial 94 frame in flight */
     size_t                  fwd_frame_total;
     s3_event_t              fwd_timer;
@@ -1810,6 +1840,24 @@ s3_srv_h3_conv_id_of(s3_connection_t *pc)
     s3_srv_preauth_t *pa = s3_srv_preauth_find(pc);
 
     return (pa != NULL) ? pa->conv_id : 0;
+}
+
+/*
+ * the datagram gate of S5: only a connection whose CONNECT was
+ * authenticated routes datagrams.  The conversation id on the wire is
+ * no secret - the CONNECT stream of every connection starts at zero,
+ * so a peer that finished only the QUIC handshake guesses the route
+ * keys of the authenticated conversations; the sticky verdict of
+ * THIS connection is the gate, the routes are bound to the owner
+ * on top of it
+ */
+
+static unsigned
+s3_srv_conn_authenticated(s3_connection_t *c)
+{
+    s3_srv_preauth_t *pa = s3_srv_preauth_find(c);
+
+    return (pa != NULL && pa->authed);
 }
 
 /* one echo frame: varint 94 + SSHString, capped by the maxPacketSize */
@@ -2869,6 +2917,8 @@ s3_srv_h3_respond(s3_srv_preauth_t *pa, s3_connection_t *pc)
     pa->code = code;
 
     if (code == 200) {
+        pa->authed = 1;
+
         s3_srv_report("INTEROP-H3-CONNECT-OK authlen=%zu\n", pa->auth_len);
 
         /* the parked-session lookup of the wave 16: the fresh auth of
@@ -3145,9 +3195,12 @@ s3_srv_h3_channel_free(s3_srv_h3_channel_t *ch)
         ch->agent_l = NULL;
     }
 
-    /* the sftp request server lives in its pool alone */
+    /* the sftp request server lives in its pool alone; the handles
+     * (the open files and directories) release before the pool (SF-2,
+     * the dropped channel sends no CLOSE) */
 
     if (ch->sftp_pool != NULL) {
+        s3_ssh3_sftp_srv_free(ch->sftp);
         s3_destroy_pool(ch->sftp_pool);
         ch->sftp_pool = NULL;
         ch->sftp = NULL;
@@ -3209,6 +3262,7 @@ s3_srv_h3_channel_free(s3_srv_h3_channel_t *ch)
     free(ch->buf);
     free(ch->fwd_in);
     free(ch->fwd_out);
+    free(ch->fwd_frame);
     free(ch->fwd_plain);
     free(ch->sess_out);
 
@@ -3432,6 +3486,7 @@ s3_srv_session_start(s3_srv_h3_channel_t *ch)
     if (ch->sess == NULL || s3_ssh3_session_srv_init(ch->sess, ch->sess_pool) != S3_OK) {
         s3_destroy_pool(ch->sess_pool);
         ch->sess_pool = NULL;
+        ch->sess = NULL; /* the struct rode the pool, the pointer dangles (S13) */
         return S3_ERROR;
     }
 
@@ -4103,9 +4158,24 @@ s3_srv_fwd_socket_flush(s3_srv_h3_channel_t *ch)
 static void
 s3_srv_fwd_flush(s3_srv_h3_channel_t *ch)
 {
-    static u_char frame[S3_SRV_FWD_FRAME];
-    size_t        chunk;
-    ssize_t       m;
+    size_t  chunk;
+    ssize_t m;
+
+    /* the frame buffer rides the channel (S12): the process-global
+     * one was shared by every channel while the send progress is per
+     * channel - on S3_AGAIN the parked tail of one channel was
+     * rebuilt by the pump of another and its bytes crossed into the
+     * wrong stream */
+
+    if (ch->fwd_frame == NULL) {
+        ch->fwd_frame = malloc(S3_SRV_FWD_FRAME);
+
+        if (ch->fwd_frame == NULL) {
+            fprintf(stderr, "ssh3-server: the forward frame buffer failed\n");
+            s3_srv_h3_channel_free(ch);
+            return;
+        }
+    }
 
     for (;;) {
 
@@ -4149,7 +4219,7 @@ s3_srv_fwd_flush(s3_srv_h3_channel_t *ch)
                 ch->compress_enc = s3_ssh3_compress_ctx_create(ch->compress_alg, 0);
             }
 
-            if (s3_ssh3_frame_data_build(frame, sizeof(frame), &ch->fwd_frame_total,
+            if (s3_ssh3_frame_data_build(ch->fwd_frame, S3_SRV_FWD_FRAME, &ch->fwd_frame_total,
                                          ch->compress_enc, ch->fwd_out, chunk, NULL) != S3_OK) {
                 fprintf(stderr, "ssh3-server: the forward frame does not fit\n");
                 s3_srv_h3_channel_cancel(ch, "the forward frame does not fit");
@@ -4162,7 +4232,7 @@ s3_srv_fwd_flush(s3_srv_h3_channel_t *ch)
             ch->fwd_out_len -= chunk;
         }
 
-        m = s3_quic_stream_send(ch->sc, frame + ch->fwd_frame_sent,
+        m = s3_quic_stream_send(ch->sc, ch->fwd_frame + ch->fwd_frame_sent,
                                 ch->fwd_frame_total - ch->fwd_frame_sent);
 
         if (getenv("S3SFTPSRV") != NULL) {
@@ -4173,7 +4243,7 @@ s3_srv_fwd_flush(s3_srv_h3_channel_t *ch)
 
             for (z = ch->fwd_frame_sent; z < ch->fwd_frame_total && z < ch->fwd_frame_sent + 24;
                  z++) {
-                fprintf(stderr, " %02x", frame[z]);
+                fprintf(stderr, " %02x", ch->fwd_frame[z]);
             }
 
             fprintf(stderr, "\n");
@@ -4738,7 +4808,7 @@ s3_srv_sftp_chroot_start(s3_srv_h3_channel_t *ch)
     if (rc == S3_DECLINED) {
 
         s3_log_error(S3_LOG_ERR, &s3_srv_log, 0,
-                     "sftp chroot: no resolvable session user and no -H override, refused");
+                     "sftp chroot: the session identity does not resolve, the channel is refused");
 
         return S3_ERROR;
     }
@@ -5771,7 +5841,7 @@ s3_srv_reverse_datagram_route(s3_connection_t *c, const u_char *buf, size_t len)
     s3_str_t      payload;
     unsigned      i, j;
 
-    if (s3_srv_reverse.listeners == 0 ||
+    if (s3_srv_reverse.listeners == 0 || s3_srv_reverse.pc != c ||
         s3_ssh3_dgram_parse(&pos, end, &csid, &chid, &payload) != S3_OK) {
         return 0;
     }
@@ -5800,7 +5870,10 @@ s3_srv_reverse_datagram_route(s3_connection_t *c, const u_char *buf, size_t len)
 
             qs = peer->sc->data;
 
-            if (qs == NULL || qs->id != chid) {
+            /* the route binds to its owner (S5): a peer stream of
+             * another connection is not addressable through this one */
+
+            if (qs == NULL || qs->parent != c || qs->id != chid) {
 
                 continue;
             }
@@ -5809,8 +5882,6 @@ s3_srv_reverse_datagram_route(s3_connection_t *c, const u_char *buf, size_t len)
                 (void)sendto(l->fd, payload.data, payload.len, 0,
                              (const struct sockaddr *)&peer->from, peer->from_len);
             }
-
-            (void)c;
 
             return 1;
         }
@@ -6415,7 +6486,11 @@ s3_srv_udp_fwd_datagram(s3_connection_t *c, const u_char *buf, size_t len)
 
     qs = s3_srv_h3_udp_fwd->sc->data;
 
-    if (csid != s3_srv_h3_conv_id_of(c) || chid != qs->id) {
+    /* the route binds to its owner (S5): the datagram of another
+     * connection echoes back, the forwarded channel of the
+     * authenticated conversation is not addressable from outside */
+
+    if (s3_srv_h3_udp_fwd->pc != c || csid != s3_srv_h3_conv_id_of(c) || chid != qs->id) {
         (void)s3_quic_send_datagram(c, buf, len);
         return;
     }
@@ -6648,6 +6723,13 @@ s3_srv_h3_channel_read(s3_event_t *ev)
     }
 
     for (;;) {
+
+        /* the session pump of the pass may have finished the channel
+         * (S14): the freed slot rides no further recv */
+
+        if (ch->sc == NULL) {
+            return;
+        }
 
         if (ch->len == ch->cap) {
             size_t  cap;
@@ -7177,6 +7259,11 @@ s3_srv_h3_channel_read(s3_event_t *ev)
                         s3_srv_session_arm(ch);
                         s3_srv_session_pump(ch);
 
+                        if (ch->sc == NULL) {
+                            /* the pump finished the session (S14) */
+                            return;
+                        }
+
                         break;
                     }
 
@@ -7213,6 +7300,11 @@ s3_srv_h3_channel_read(s3_event_t *ev)
                         s3_srv_session_arm(ch);
                         s3_srv_session_pump(ch);
 
+                        if (ch->sc == NULL) {
+                            /* the pump finished the session (S14) */
+                            return;
+                        }
+
                         break;
                     }
 
@@ -7229,6 +7321,11 @@ s3_srv_h3_channel_read(s3_event_t *ev)
 
                     s3_srv_session_arm(ch);
                     s3_srv_session_pump(ch);
+
+                    if (ch->sc == NULL) {
+                        /* the pump finished the session (S14) */
+                        return;
+                    }
 
                     break;
 
@@ -7255,6 +7352,11 @@ s3_srv_h3_channel_read(s3_event_t *ev)
                         s3_srv_session_arm(ch);
                         s3_srv_session_pump(ch);
 
+                        if (ch->sc == NULL) {
+                            /* the pump finished the session (S14) */
+                            return;
+                        }
+
                         break;
                     }
 
@@ -7268,6 +7370,11 @@ s3_srv_h3_channel_read(s3_event_t *ev)
 
                     s3_srv_session_arm(ch);
                     s3_srv_session_pump(ch);
+
+                    if (ch->sc == NULL) {
+                        /* the pump finished the session (S14) */
+                        return;
+                    }
 
                     break;
 

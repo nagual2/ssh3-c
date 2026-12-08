@@ -1485,6 +1485,34 @@ s3_cli_dot_name(const char *name)
 }
 
 /*
+ * the hostile entry name of a listing (SF-7): a separator carries
+ * the join outside the walked directory, the empty name joins
+ * nothing - the wire names of the server are untrusted, the local
+ * tree the recursive download builds stays inside the destination
+ * (the tar --no-absolute-names shape; the dot-dot components carry
+ * no separator and the dot-name leg skips them above)
+ */
+
+static int
+s3_cli_hostile_name(const char *name)
+{
+    const char *p;
+
+    if (name[0] == '\0') {
+        return 1;
+    }
+
+    for (p = name; *p != '\0'; p++) {
+
+        if (*p == '/') {
+            return 1;
+        }
+    }
+
+    return 0;
+}
+
+/*
  * the next prefix length of the remote mkdir -p: prev_len is the
  * length of the issued prefix (0 before the first), 0 when the walk
  * is over
@@ -1708,6 +1736,14 @@ s3_cli_parse_name_batch(s3_ssh3_sftp_cli_t *t, const s3_str_t *body)
     end = body->data + body->len;
 
     if (s3_ssh3_sftp_parse_u32(&p, end, &count) != S3_OK) {
+        return S3_ERROR;
+    }
+
+    /* the count is the wire claim (SF-6): every entry needs at least
+     * its three length fields, a count above that bound refuses
+     * before the allocation of the claimed size */
+
+    if ((uint64_t)count * 12 > (uint64_t)(end - p)) {
         return S3_ERROR;
     }
 
@@ -2000,6 +2036,15 @@ s3_cli_get_r_fill(s3_ssh3_sftp_cli_t *t, int ix)
 
         if (s3_cli_dot_name(e->name)) {
             continue;
+        }
+
+        if (s3_cli_hostile_name(e->name)) {
+
+            /* the hostile listing (SF-7): the transfer fails, the
+             * escape never reaches the local filesystem */
+
+            s3_cli_fail_op(t, S3_SSH3_SFTP_FX_FAILURE);
+            return 1;
         }
 
         local_sub = s3_cli_path_join(t->pool, frame->local_dir, e->name);

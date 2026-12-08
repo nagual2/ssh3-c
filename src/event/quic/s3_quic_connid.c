@@ -128,8 +128,14 @@ s3_quic_handle_new_connection_id_frame(s3_connection_t *c, s3_quic_new_conn_id_f
          * same NEW_CONNECTION_ID frame to be received multiple times.
          */
 
-        if (cid->len != f->len || s3_strncmp(cid->id, f->cid, f->len) != 0 ||
-            s3_strncmp(cid->sr_token, f->srt, S3_QUIC_SR_TOKEN_LEN) != 0) {
+        /*
+         * the connection id and the stateless reset token are binary:
+         * the compare walks all the bytes, a zero in the lead of two
+         * different values must not pass them for the same
+         */
+
+        if (cid->len != f->len || s3_memcmp(cid->id, f->cid, f->len) != 0 ||
+            s3_memcmp(cid->sr_token, f->srt, S3_QUIC_SR_TOKEN_LEN) != 0) {
             /*
              * ..if a sequence number is used for different connection IDs,
              * the endpoint MAY treat that receipt as a connection error
@@ -279,6 +285,14 @@ s3_quic_create_client_id(s3_connection_t *c, s3_str_t *id, uint64_t seqnum, u_ch
     s3_quic_connection_t *qc;
 
     qc = s3_quic_get_connection(c);
+
+    /* the id lands in the fixed storage: the longer one refuses before
+     * the copy (the frame parser bounds the wire, the function is
+     * exported) */
+
+    if (id->len > S3_QUIC_CID_LEN_MAX) {
+        return NULL;
+    }
 
     cid = s3_quic_alloc_client_id(c, qc);
     if (cid == NULL) {

@@ -766,6 +766,12 @@ s3_quic_client_init_connection(s3_connection_t *c)
         SSL_set_alpn_protos(ssl_conn->connection, qc->conf->ssl->alpn.data,
                             (unsigned int)qc->conf->ssl->alpn.len) != 0) {
         s3_ssl_error(c->log, 0, "SSL_set_alpn_protos() failed");
+
+        /* the wrapper is not published yet: the object dies here */
+
+        SSL_free(ssl_conn->connection);
+        ssl_conn->connection = NULL;
+
         return S3_ERROR;
     }
 
@@ -786,7 +792,6 @@ s3_quic_client_init_connection(s3_connection_t *c)
 
     if (qc->conf->ssl->stored_session != NULL &&
         SSL_set_quic_tls_early_data_enabled(ssl_conn->connection, 1) == 0) {
-        fprintf(stderr, "DIAG-CLI-ENABLE-REFUSED\n");
         s3_log_error(S3_LOG_INFO, c->log, 0,
                      "quic early data not enabled (the session carries no 0-RTT ticket)");
         ERR_clear_error();

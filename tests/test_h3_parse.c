@@ -834,6 +834,156 @@ s3_test_zero_literal(s3_connection_t *c)
     S3_ASSERT(value->len == 3 && s3_memcmp(value->data, "yzw", 3) == 0);
 }
 
+/*
+ * the HEADERS frame wrap: the section lands behind the frame header,
+ * the memmove makes room for the exact varint length
+ */
+static size_t
+s3_test_wrap_headers(u_char *buf, size_t buf_size, u_char *sec, size_t sec_len)
+{
+    u_char hdr[16];
+    size_t n;
+
+    n = (size_t)(s3_h3_encode_varlen_int(hdr, S3_H3_FRAME_HEADERS) - (uintptr_t)hdr);
+    n = n + (size_t)(s3_h3_encode_varlen_int(hdr + n, sec_len) - (uintptr_t)(hdr + n));
+
+    S3_ASSERT(n + sec_len <= buf_size);
+
+    s3_memmove(buf + n, sec, sec_len);
+    s3_memcpy(buf, hdr, n);
+
+    return n + sec_len;
+}
+
+/*
+ * the amplification gate of the field section: every field line of a
+ * section allocates off the never-reset connection pool before
+ * authentication, so an unbounded field count or decoded size turns
+ * one wire byte into kilobytes of pool memory for the connection
+ * life.  the section that exceeds either bound refuses with the
+ * excessive-load code, and a section at the ssh3 CONNECT shape (one
+ * ~8.3 KiB authorization literal plus small fields) still decodes
+ */
+
+static void
+s3_test_section_limits(s3_connection_t *c)
+{
+    u_char               *buf, *p, *sec;
+    size_t                n, sec_len;
+    s3_buf_t              b;
+    s3_int_t              rc;
+    s3_uint_t             i;
+    s3_h3_parse_headers_t st;
+    s3_str_t              name = s3_string("a");
+    s3_str_t              auth = s3_string("authorization");
+    s3_str_t              value;
+
+    /* 1. the field count: 129 one-byte static indexed references -
+     *    131 wire bytes against the 128-field cap */
+
+    buf = s3_palloc(c->pool, 256);
+    S3_ASSERT(buf != NULL);
+
+    sec = buf + 16;
+    p = (u_char *)s3_h3_encode_field_section_prefix(sec, 0, 0, 0);
+
+    for (i = 0; i < 129; i++) {
+        p = (u_char *)s3_h3_encode_field_ri(p, 0, 0);
+    }
+
+    sec_len = (size_t)(p - sec);
+    n = s3_test_wrap_headers(buf, 256, sec, sec_len);
+
+    s3_memzero(&st, sizeof(st));
+    b.memory = 1;
+    b.pos = buf;
+    b.last = buf + n;
+
+    for (;;) {
+        rc = s3_h3_parse_headers(c, &st, &b);
+        if (rc != S3_OK) {
+            break;
+        }
+    }
+
+    S3_ASSERT(rc == S3_H3_ERR_EXCESSIVE_LOAD);
+
+    /* 2. the decoded size: 128 fields of 131 decoded bytes each -
+     *    16768 exceeds the 16384-byte cap, the field count alone
+     *    stays under it */
+
+    buf = s3_palloc(c->pool, 20000);
+    S3_ASSERT(buf != NULL);
+
+    sec = buf + 16;
+    p = (u_char *)s3_h3_encode_field_section_prefix(sec, 0, 0, 0);
+
+    value.data = buf + 19000;
+    value.len = 130;
+    s3_memset(value.data, 'x', value.len);
+
+    for (i = 0; i < 128; i++) {
+        p = (u_char *)s3_h3_encode_field_l(p, &name, &value);
+    }
+
+    sec_len = (size_t)(p - sec);
+    n = s3_test_wrap_headers(buf, 20000, sec, sec_len);
+
+    s3_memzero(&st, sizeof(st));
+    b.memory = 1;
+    b.pos = buf;
+    b.last = buf + n;
+
+    for (;;) {
+        rc = s3_h3_parse_headers(c, &st, &b);
+        if (rc != S3_OK) {
+            break;
+        }
+    }
+
+    S3_ASSERT(rc == S3_H3_ERR_EXCESSIVE_LOAD);
+
+    /* 3. the ssh3 CONNECT shape: one ~8.3 KiB authorization literal
+     *    rides the section (the OIDC token), it must decode.  the
+     *    bytes ride the 0xff form: the huffman form of it expands,
+     *    so the literal goes out plain - the wire length is the
+     *    decoded one, exactly the shape the token of the Go peer
+     *    rides when the compression refuses it */
+
+    buf = s3_palloc(c->pool, 8500);
+    S3_ASSERT(buf != NULL);
+
+    value.data = s3_palloc(c->pool, 8300);
+    S3_ASSERT(value.data != NULL);
+    value.len = 8300;
+    s3_memset(value.data, 0xff, value.len);
+
+    sec = buf + 16;
+    p = (u_char *)s3_h3_encode_field_section_prefix(sec, 0, 0, 0);
+    p = (u_char *)s3_h3_encode_field_l(p, &auth, &value);
+    sec_len = (size_t)(p - sec);
+
+    n = s3_test_wrap_headers(buf, 8500, sec, sec_len);
+
+    s3_memzero(&st, sizeof(st));
+    b.memory = 1;
+    b.pos = buf;
+    b.last = buf + n;
+
+    for (;;) {
+        rc = s3_h3_parse_headers(c, &st, &b);
+        if (rc != S3_OK) {
+            break;
+        }
+    }
+
+    S3_ASSERT(rc == S3_DONE);
+    S3_ASSERT(st.field_rep.field.name.len == auth.len);
+    S3_ASSERT(st.field_rep.field.value.len == value.len);
+    S3_ASSERT(st.field_rep.field.value.data[0] == 0xff);
+    S3_ASSERT(st.field_rep.field.value.data[value.len - 1] == 0xff);
+}
+
 static int
 s3_test_h3_parse(void)
 {
@@ -855,6 +1005,7 @@ s3_test_h3_parse(void)
     s3_test_literal(c);
     s3_test_field_lifetime(c);
     s3_test_huff_empty(c);
+    s3_test_section_limits(c);
     s3_test_huffman();
     s3_test_encoder_decoder(c);
     s3_test_control(c);

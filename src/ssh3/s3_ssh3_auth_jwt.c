@@ -336,6 +336,13 @@ s3_ssh3_json_number(u_char **pos, u_char *end, long long *out)
 
     while (p < end && *p >= '0' && *p <= '9') {
 
+        /* the accumulator refuses the digit past the range: the wrapped
+         * value could pass a time gate (the pass 5 review J-1) */
+
+        if (v > (INT64_MAX - 9) / 10) {
+            return S3_ERROR;
+        }
+
         v = v * 10 + (*p - '0');
         p++;
     }

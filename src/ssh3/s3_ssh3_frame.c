@@ -9,6 +9,7 @@
 
 #include <string.h>
 
+#include <s3_ssh3_channel.h>
 #include <s3_ssh3_compress.h>
 #include <s3_ssh3_frame.h>
 #include <s3_ssh3_message.h>
@@ -170,4 +171,66 @@ s3_ssh3_frame_data_parse(const u_char **pos, const u_char *end, uint64_t type, u
     }
 
     return S3_ERROR;
+}
+
+/* the h3 HEADERS frame type of the CONNECT envelope (src/h3 defines
+ * the value; the ssh3 layer only carries the capacity arithmetic) */
+
+#define S3_SSH3_FRAME_HEADERS_TYPE 0x1
+
+size_t
+s3_ssh3_frame_headers_overhead(size_t sec_len)
+{
+    /* the type varint 0x01 is always the 1-byte form, the length
+     * rides the RFC 9000 varint */
+
+    return s3_ssh3_varint_size(S3_SSH3_FRAME_HEADERS_TYPE) + s3_ssh3_varint_size(sec_len);
+}
+
+s3_int_t
+s3_ssh3_frame_headers_fits(size_t sec_len, size_t cap)
+{
+    size_t overhead = s3_ssh3_frame_headers_overhead(sec_len);
+
+    if (overhead > cap || sec_len > cap - overhead) {
+        return S3_DECLINED;
+    }
+
+    return S3_OK;
+}
+
+size_t
+s3_ssh3_frame_data_chunk(uint64_t max_packet_size, size_t pending, size_t frame_cap)
+{
+    size_t chunk;
+
+    /* the advertisement rides the channel bounds first (the F-1
+     * clamp of the chunk rule), the pending count caps it to the
+     * bytes in hand */
+
+    chunk = s3_ssh3_channel_chunk_size(max_packet_size, 0);
+
+    if (chunk > pending) {
+        chunk = pending;
+    }
+
+    /* the frame capacity is the hard bound: the chunk shrinks until
+     * the plain 94 frame - the type varint, the length varint and
+     * the payload - fits it; a shrinking chunk may shrink its own
+     * length varint, so the room recomputes per step */
+
+    while (chunk > 0) {
+
+        size_t overhead =
+            s3_ssh3_varint_size(S3_SSH3_MSG_CHANNEL_DATA) + s3_ssh3_varint_size(chunk);
+        size_t room = frame_cap > overhead ? frame_cap - overhead : 0;
+
+        if (chunk <= room) {
+            break;
+        }
+
+        chunk = room;
+    }
+
+    return chunk;
 }

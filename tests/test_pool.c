@@ -105,6 +105,17 @@ s3_test_pool(void)
 
     s3_destroy_pool(pool);
 
+    /* the pool smaller than its own header refuses: the bump end would
+     * land below the start and the room would wrap */
+
+    S3_ASSERT(s3_create_pool(sizeof(s3_pool_t) - 1, &log) == NULL);
+
+    pool = s3_create_pool(S3_MIN_POOL_SIZE, &log);
+    S3_ASSERT(pool != NULL);
+    S3_ASSERT(pool->max < S3_MIN_POOL_SIZE);
+
+    s3_destroy_pool(pool);
+
     return s3_test_failures;
 }
 

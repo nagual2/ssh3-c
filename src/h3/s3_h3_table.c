@@ -82,18 +82,18 @@ static s3_h3_field_t s3_h3_static_table[] = {
     {s3_string("content-type"), s3_string("image/jpeg")},
     {s3_string("content-type"), s3_string("image/png")},
     {s3_string("content-type"), s3_string("text/css")},
-    {s3_string("content-type"), s3_string("text/html;charset=utf-8")},
+    {s3_string("content-type"), s3_string("text/html; charset=utf-8")},
     {s3_string("content-type"), s3_string("text/plain")},
     {s3_string("content-type"), s3_string("text/plain;charset=utf-8")},
     {s3_string("range"), s3_string("bytes=0-")},
     {s3_string("strict-transport-security"), s3_string("max-age=31536000")},
-    {s3_string("strict-transport-security"), s3_string("max-age=31536000;includesubdomains")},
+    {s3_string("strict-transport-security"), s3_string("max-age=31536000; includesubdomains")},
     {s3_string("strict-transport-security"),
-     s3_string("max-age=31536000;includesubdomains;preload")},
+     s3_string("max-age=31536000; includesubdomains; preload")},
     {s3_string("vary"), s3_string("accept-encoding")},
     {s3_string("vary"), s3_string("origin")},
     {s3_string("x-content-type-options"), s3_string("nosniff")},
-    {s3_string("x-xss-protection"), s3_string("1;mode=block")},
+    {s3_string("x-xss-protection"), s3_string("1; mode=block")},
     {s3_string(":status"), s3_string("100")},
     {s3_string(":status"), s3_string("204")},
     {s3_string(":status"), s3_string("206")},
@@ -117,7 +117,7 @@ static s3_h3_field_t s3_h3_static_table[] = {
     {s3_string("alt-svc"), s3_string("clear")},
     {s3_string("authorization"), s3_string("")},
     {s3_string("content-security-policy"),
-     s3_string("script-src 'none';object-src 'none';base-uri 'none'")},
+     s3_string("script-src 'none'; object-src 'none'; base-uri 'none'")},
     {s3_string("early-data"), s3_string("1")},
     {s3_string("expect-ct"), s3_string("")},
     {s3_string("forwarded"), s3_string("")},
@@ -244,7 +244,16 @@ s3_h3_insert(s3_connection_t *c, s3_str_t *name, s3_str_t *value)
     field->name.len = name->len;
     field->value.data = s3_cpymem(field->name.data, name->data, name->len);
     field->value.len = value->len;
-    s3_memcpy(field->value.data, value->data, value->len);
+
+    /*
+     * the zero-length value rides the null data (the wire carries no
+     * bytes for it): the memcpy of the null source is undefined
+     * behavior the sanitizers flag
+     */
+
+    if (value->len) {
+        s3_memcpy(field->value.data, value->data, value->len);
+    }
 
     dt->elts[dt->nelts++] = field;
     dt->size += size;
@@ -1004,7 +1013,12 @@ s3_h3_enc_insert(s3_connection_t *pc, s3_str_t *name, s3_str_t *value)
     field->value.data = field->name.data + name->len;
     field->value.len = value->len;
     s3_memcpy(field->name.data, name->data, name->len);
-    s3_memcpy(field->value.data, value->data, value->len);
+
+    /* the zero-length value rides the null data, see s3_h3_insert() */
+
+    if (value->len) {
+        s3_memcpy(field->value.data, value->data, value->len);
+    }
 
     et->elts[et->nelts++] = field;
     et->size += size;

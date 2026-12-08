@@ -69,6 +69,8 @@ typedef struct {
     s3_uint_t                          state;
     s3_uint_t                          type;
     s3_uint_t                          length;
+    s3_uint_t                          nfields;
+    size_t                             size;
     s3_h3_parse_varlen_int_t           vlint;
     s3_h3_parse_field_section_prefix_t prefix;
     s3_h3_parse_field_rep_t            field_rep;

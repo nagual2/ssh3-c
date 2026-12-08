@@ -43,6 +43,7 @@ typedef struct {
     size_t   cap;
     uint32_t mtime; /* the stamped mtime, the SETSTAT of the client lands here */
     int      is_dir;
+    int      hostile; /* the listing serves the escape spelling verbatim (SF-7) */
 } s3_test_node_t;
 
 typedef struct {
@@ -57,9 +58,10 @@ typedef struct {
     s3_test_node_t   nodes[S3_TEST_MAX_NODES];
     int              node_count;
     s3_test_handle_t handles[S3_TEST_MAX_HANDLES];
-    long             corrupt;  /* the WRITE byte to flip, -1 off */
-    long             shrink;   /* the READ offset whose serve truncates the node, -1 off */
-    long             read_cap; /* the DATA payload cap per READ reply, -1 off */
+    long             corrupt;   /* the WRITE byte to flip, -1 off */
+    long             shrink;    /* the READ offset whose serve truncates the node, -1 off */
+    long             read_cap;  /* the DATA payload cap per READ reply, -1 off */
+    long             bad_count; /* the NAME count the body does not carry, 0 off (SF-6) */
 } s3_test_fs_t;
 
 typedef struct {
@@ -367,6 +369,7 @@ s3_test_srv_reply(s3_test_fs_t *fs, s3_ssh3_sftp_pkt_t *pkt, u_char *w)
     s3_test_node_t      *n;
     s3_str_t             path, handle, data;
     char                 path_buf[S3_TEST_NAME_MAX];
+    char                 evil[64];
     const char          *base;
     uint32_t             pflags, len, count, i;
     uint64_t             offset;
@@ -616,6 +619,30 @@ s3_test_srv_reply(s3_test_fs_t *fs, s3_ssh3_sftp_pkt_t *pkt, u_char *w)
             return s3_test_srv_status(w, pkt->request_id, S3_SSH3_SFTP_FX_EOF);
         }
 
+        if (fs->bad_count > 0) {
+
+            /* the hostile count (SF-6): a well-formed frame whose
+             * count claims far more entries than the body carries */
+
+            u_char *r = w;
+
+            r[0] = 0;
+            r[1] = 0;
+            r[2] = 0;
+            r[3] = 9; /* the length: the type, the id, the count */
+            r[4] = S3_SSH3_SFTP_NAME;
+            r[5] = (u_char)(pkt->request_id >> 24);
+            r[6] = (u_char)(pkt->request_id >> 16);
+            r[7] = (u_char)(pkt->request_id >> 8);
+            r[8] = (u_char)pkt->request_id;
+            r[9] = (u_char)(((uint32_t)fs->bad_count) >> 24);
+            r[10] = (u_char)(((uint32_t)fs->bad_count) >> 16);
+            r[11] = (u_char)(((uint32_t)fs->bad_count) >> 8);
+            r[12] = (u_char)fs->bad_count;
+
+            return r + 13;
+        }
+
         count = 0;
 
         for (i = 0; (int)i < fs->node_count; i++) {
@@ -628,8 +655,21 @@ s3_test_srv_reply(s3_test_fs_t *fs, s3_ssh3_sftp_pkt_t *pkt, u_char *w)
 
             base = strrchr(n->name, '/') + 1;
 
-            names[count].filename.len = strlen(base);
-            names[count].filename.data = (u_char *)base;
+            if (n->hostile) {
+
+                /* the hostile listing (SF-7): the crafted entry name
+                 * rides the parent-relative escape spelling verbatim
+                 * (one hostile node per fs, the buffer is reused) */
+
+                snprintf(evil, sizeof(evil), "../../%s", base);
+                names[count].filename.len = strlen(evil);
+                names[count].filename.data = (u_char *)evil;
+
+            } else {
+                names[count].filename.len = strlen(base);
+                names[count].filename.data = (u_char *)base;
+            }
+
             names[count].longname.len = 0;
             names[count].longname.data = (u_char *)"";
 
@@ -1976,6 +2016,182 @@ s3_test_cli_get_r(void)
 }
 
 /*
+ * the hostile listing of the download walk (SF-7): the entry name
+ * with the escape spelling fails the transfer, nothing lands outside
+ * the destination tree
+ */
+
+static int
+s3_test_cli_get_r_hostile(void)
+{
+    s3_log_t           log;
+    s3_pool_t         *pool;
+    s3_ssh3_sftp_cli_t cli;
+    s3_test_fs_t       fs;
+    s3_test_node_t    *nv;
+    u_char             data[100];
+    char               dir[64], root[256], esc[256];
+    struct stat        st;
+
+    pool = s3_test_make_pool(&log);
+    S3_ASSERT(pool != NULL);
+
+    s3_memzero(&fs, sizeof(fs));
+    fs.corrupt = -1;
+    fs.shrink = -1;
+    fs.read_cap = -1;
+
+    s3_test_fill(data, sizeof(data), 41);
+
+    S3_ASSERT(s3_test_node_add(&fs, "/hdir", 1) != NULL);
+    S3_ASSERT(s3_test_fs_seed(&fs, "/hdir/ok.txt", data, sizeof(data)) != NULL);
+
+    nv = s3_test_node_add(&fs, "/hdir/escaped.txt", 0);
+    S3_ASSERT(nv != NULL);
+    nv->hostile = 1;
+    S3_ASSERT(s3_test_node_write(nv, 0, data, sizeof(data)) == 0);
+
+    S3_ASSERT(s3_ssh3_sftp_cli_init(&cli, pool, NULL, NULL) == S3_OK);
+
+    snprintf(dir, sizeof(dir), "/tmp/s3sftpcliXXXXXX");
+    S3_ASSERT(mkdtemp(dir) != NULL);
+
+    /* the destination sits levels deep: the escape spelling of the
+     * hostile entry resolves inside the mkdtemp root itself */
+
+    snprintf(root, sizeof(root), "%s/a/b/dl", dir);
+    snprintf(esc, sizeof(esc), "%s/a/escaped.txt", dir);
+
+    S3_ASSERT(s3_ssh3_sftp_cli_get_r(&cli, "/hdir", root, 0, 0) == S3_OK);
+    S3_ASSERT(cli.state == S3_SSH3_SFTP_CLI_RUN);
+
+    s3_test_cli_run(&fs, &cli);
+
+    /* the hostile entry fails the transfer */
+
+    S3_ASSERT(s3_ssh3_sftp_cli_finished(&cli) == 1);
+    S3_ASSERT(s3_ssh3_sftp_cli_status(&cli) != S3_SSH3_SFTP_FX_OK);
+
+    /* and nothing was written outside the destination */
+
+    S3_ASSERT(stat(esc, &st) != 0 && errno == ENOENT);
+
+    s3_test_fs_free(&fs);
+    s3_test_rm_rf(dir);
+
+    s3_destroy_pool(pool);
+
+    return s3_test_failures;
+}
+
+/*
+ * the hostile count of the NAME batch (SF-6): the count field claims
+ * the entries the body does not carry, the parse refuses before any
+ * allocation of the claimed size
+ */
+
+static int
+s3_test_cli_bad_name_count(void)
+{
+    s3_log_t           log;
+    s3_pool_t         *pool;
+    s3_ssh3_sftp_cli_t cli;
+    s3_test_fs_t       fs;
+    s3_ssh3_sftp_pkt_t pkt;
+    u_char             data[64], req[16384], rep[4096];
+    char               dir[64], root[160];
+    const u_char      *p, *end;
+    ssize_t            n;
+    uintptr_t          rlen;
+    int                served = 0;
+
+    pool = s3_test_make_pool(&log);
+    S3_ASSERT(pool != NULL);
+
+    s3_memzero(&fs, sizeof(fs));
+    fs.corrupt = -1;
+    fs.shrink = -1;
+    fs.read_cap = -1;
+
+    s3_test_fill(data, sizeof(data), 43);
+
+    S3_ASSERT(s3_test_node_add(&fs, "/bdir", 1) != NULL);
+    S3_ASSERT(s3_test_fs_seed(&fs, "/bdir/x.bin", data, sizeof(data)) != NULL);
+
+    S3_ASSERT(s3_ssh3_sftp_cli_init(&cli, pool, NULL, NULL) == S3_OK);
+
+    snprintf(dir, sizeof(dir), "/tmp/s3sftpcliXXXXXX");
+    S3_ASSERT(mkdtemp(dir) != NULL);
+    snprintf(root, sizeof(root), "%s/dl", dir);
+
+    S3_ASSERT(s3_ssh3_sftp_cli_get_r(&cli, "/bdir", root, 0, 0) == S3_OK);
+
+    /* the walk is serial: the well-formed legs answer through the
+     * fake server, the READDIR reply rides the hostile count frame */
+
+    while ((n = s3_ssh3_sftp_cli_output(&cli, req, sizeof(req))) > 0) {
+
+        p = req;
+        end = req + (size_t)n;
+
+        while (p < end) {
+
+            S3_ASSERT(s3_ssh3_sftp_codec_frame(&p, end, &pkt) == S3_OK);
+
+            if (pkt.type == S3_SSH3_SFTP_READDIR) {
+
+                u_char  *w = rep;
+                uint32_t count = 0xFFFFFFF0u;
+
+                /* one well-formed frame: the type, the id, the count
+                 * of the entries the body does not carry */
+
+                *w++ = 0;
+                *w++ = 0;
+                *w++ = 0;
+                *w++ = 9;
+                *w++ = S3_SSH3_SFTP_NAME;
+                *w++ = (u_char)(pkt.request_id >> 24);
+                *w++ = (u_char)(pkt.request_id >> 16);
+                *w++ = (u_char)(pkt.request_id >> 8);
+                *w++ = (u_char)pkt.request_id;
+                *w++ = (u_char)(count >> 24);
+                *w++ = (u_char)(count >> 16);
+                *w++ = (u_char)(count >> 8);
+                *w++ = (u_char)count;
+
+                rlen = (uintptr_t)w - (uintptr_t)rep;
+
+                /* the parse refuses the claim without the allocation */
+
+                S3_ASSERT(s3_ssh3_sftp_cli_input(&cli, rep, (size_t)rlen) == S3_ERROR);
+
+                served = 1;
+
+                break;
+            }
+
+            rlen = (uintptr_t)s3_test_srv_reply(&fs, &pkt, rep) - (uintptr_t)rep;
+            S3_ASSERT(rlen > 0);
+            S3_ASSERT(s3_ssh3_sftp_cli_input(&cli, rep, (size_t)rlen) == S3_OK);
+        }
+
+        if (served) {
+            break;
+        }
+    }
+
+    S3_ASSERT(served == 1);
+
+    s3_test_fs_free(&fs);
+    s3_test_rm_rf(dir);
+
+    s3_destroy_pool(pool);
+
+    return s3_test_failures;
+}
+
+/*
  * the protocol pin: the reply id must match the last request, the
  * pipeline never retransmits, a foreign id is a protocol error
  */
@@ -2547,6 +2763,8 @@ s3_test_ssh3_sftp_cli(void)
     (void)s3_test_cli_walk_missing();
     (void)s3_test_cli_put_r();
     (void)s3_test_cli_get_r();
+    (void)s3_test_cli_get_r_hostile();
+    (void)s3_test_cli_bad_name_count();
     (void)s3_test_cli_bad_id();
     (void)s3_test_cli_put_pipeline();
     (void)s3_test_cli_get_pipeline();

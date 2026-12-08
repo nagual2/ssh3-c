@@ -489,7 +489,12 @@ s3_h3_encode_field_l(u_char *p, s3_str_t *name, s3_str_t *value)
 
         p += hlen;
 
-    } else {
+    } else if (value->len) {
+
+        /* the zero-length value rides the null data: the memcpy of
+         * the null source is the undefined behavior the sanitizers
+         * flag */
+
         p = s3_cpymem(p, value->data, value->len);
     }
 
@@ -574,7 +579,14 @@ s3_h3_encode_string(u_char *p, u_char *data, size_t len)
     *p = 0;
     p = (u_char *)s3_h3_encode_prefix_int(p, len, 7);
 
-    return (uintptr_t)s3_cpymem(p, data, len);
+    /* the zero-length string rides the null data: the memcpy of the
+     * null source is the undefined behavior the sanitizers flag */
+
+    if (len) {
+        p = s3_cpymem(p, data, len);
+    }
+
+    return (uintptr_t)p;
 }
 
 uintptr_t

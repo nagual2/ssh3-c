@@ -317,6 +317,9 @@ usual.
 SFTP jail directory override (the default resolves from the session
 identity, see
 .Sx PRIVILEGE MODEL ) .
+The override does not replace the session identity: a session name
+without a passwd entry is refused even with the override (the jailed
+child has no identity to drop to).
 .It Fl -sftp-jail Cm chroot | lexical
 SFTP isolation mode, default
 .Cm chroot

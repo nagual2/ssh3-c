@@ -115,6 +115,14 @@ s3_ssh3_oidc_b64url_encode(const u_char *in, size_t len, u_char *out)
     return out_n;
 }
 
+/*
+ * the decoded size bound of a base64url segment: three bytes per four
+ * sextets, the closing partial group gives one byte per sextet over
+ * the first
+ */
+
+#define s3_oidc_b64url_decoded_max(len) ((len) / 4 * 3 + ((len) % 4 ? (len) % 4 - 1 : 0))
+
 s3_int_t
 s3_ssh3_oidc_b64url_decode(const u_char *in, size_t len, u_char *out, size_t *dlen)
 {
@@ -621,6 +629,13 @@ s3_json_decode_string(const s3_str_t *quoted, u_char *buf, size_t max, size_t *o
         u_char ch = *p;
 
         if (ch != '\\') {
+
+            /* the ordinary byte needs its room and the terminator's */
+
+            if (n + 1 >= max) {
+                return S3_ERROR;
+            }
+
             buf[n++] = ch;
             p++;
             continue;
@@ -1356,6 +1371,18 @@ s3_ssh3_oidc_verify(const s3_ssh3_oidc_jwks_t *jwks, const char *issuer, const c
 
     if (dot1 == NULL || dot2 == NULL || dot2 == dot1 + 1 || dot1 == token || p >= end ||
         memchr(p, '.', (size_t)(end - p)) != NULL) {
+        return S3_SSH3_OIDC_EFORM;
+    }
+
+    /*
+     * the segments land in fixed buffers and the decoder carries no
+     * capacity: the decoded bound refuses before the first write (the
+     * pass 5 review P0)
+     */
+
+    if (s3_oidc_b64url_decoded_max((size_t)(dot1 - token)) > sizeof(hdr) ||
+        s3_oidc_b64url_decoded_max((size_t)(dot2 - dot1 - 1)) > sizeof(payload) ||
+        s3_oidc_b64url_decoded_max((size_t)(end - dot2 - 1)) > sizeof(sig)) {
         return S3_SSH3_OIDC_EFORM;
     }
 

@@ -152,6 +152,25 @@ s3_ssh3_sftp_jail_resolve(const char *override, const char *username, char *jail
 
     free(real);
 
+    if (rc != S3_OK) {
+        return rc;
+    }
+
+    /*
+     * the override does not replace the session identity (SF-1): the
+     * child drops to the identity the passwd entry names, an
+     * unresolvable session name leaves no lawful drop target - the
+     * override alone does not authorise the session (the daemon
+     * identity fallback would keep a root daemon at uid 0 inside the
+     * chroot, and a drop to zero is no drop).  the verdict rides
+     * after the path resolution: a broken override path stays the
+     * path error
+     */
+
+    if (pw == NULL) {
+        return S3_DECLINED;
+    }
+
     return rc;
 }
 
@@ -228,6 +247,16 @@ s3_ssh3_sftp_jail_enter(const char *jail, const char *name, uint32_t uid, uint32
     }
 
     /*
+     * a drop to uid 0 is no drop (SF-1): the privileged child inside
+     * the jail must not serve with the root retained, the zero target
+     * refuses before any chroot happens
+     */
+
+    if (uid == 0 && (getuid() == 0 || geteuid() == 0)) {
+        return S3_ERROR;
+    }
+
+    /*
      * the jail root is pinned by a descriptor: the path spelling
      * cannot be swapped for a symlink between the resolution (in the
      * daemon) and the chroot (in the child) - the user owns the home
@@ -282,6 +311,15 @@ s3_ssh3_sftp_jail_enter(const char *jail, const char *name, uint32_t uid, uint32
 s3_int_t
 s3_ssh3_sftp_jail_drop(uint32_t uid, uint32_t gid)
 {
+    /*
+     * the zero target of a privileged process is no drop (SF-1): the
+     * identity stays the root, the caller refuses rather than serve
+     */
+
+    if (uid == 0 && (getuid() == 0 || geteuid() == 0)) {
+        return S3_ERROR;
+    }
+
     /*
      * the drop is permanent: the saved set-user id goes too, so the
      * child cannot restore the root with seteuid(0).  The setuid()

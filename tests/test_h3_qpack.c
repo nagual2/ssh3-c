@@ -390,6 +390,24 @@ s3_test_encoders(void)
     S3_ASSERT(n == 4);
 }
 
+/*
+ * the static entry of the index carries the RFC 9204 Appendix A text
+ * verbatim: the indexed form and the literal form of one field must
+ * decode into the same bytes
+ */
+static void
+s3_test_static_value(s3_test_env_t *e, s3_uint_t index, const char *value)
+{
+    s3_str_t name, field;
+
+    if (s3_h3_lookup_static(e->c, index, &name, &field) != S3_OK) {
+        S3_ASSERT(!"the static table lookup failed");
+        return;
+    }
+
+    S3_ASSERT(field.len == strlen(value) && s3_memcmp(field.data, value, field.len) == 0);
+}
+
 static void
 s3_test_static_table(s3_test_env_t *e)
 {
@@ -415,6 +433,18 @@ s3_test_static_table(s3_test_env_t *e)
     /* the value pointer is optional */
     S3_ASSERT(s3_h3_lookup_static(e->c, 1, &name, NULL) == S3_OK);
     S3_ASSERT(name.len == 5);
+
+    /*
+     * the five values the reference carried without the parameter
+     * separators (the nginx 1.31.9 QPACK static table fix): the indexed
+     * form decoded into another value than the literal one, the peer
+     * encoding the index of one of these got a different field back
+     */
+    s3_test_static_value(e, 52, "text/html; charset=utf-8");
+    s3_test_static_value(e, 57, "max-age=31536000; includesubdomains");
+    s3_test_static_value(e, 58, "max-age=31536000; includesubdomains; preload");
+    s3_test_static_value(e, 62, "1; mode=block");
+    s3_test_static_value(e, 85, "script-src 'none'; object-src 'none'; base-uri 'none'");
 
     /* out of bounds */
     S3_ASSERT(s3_h3_lookup_static(e->c, 1000, &name, &value) == S3_ERROR);
@@ -654,6 +684,75 @@ s3_test_empty_value(s3_test_env_t *e)
     S3_ASSERT(s3_h3_lookup(e->c, (uint64_t)(uintptr_t)base, &name, &value) == S3_OK);
     S3_ASSERT(name.len == 5 && s3_memcmp(name.data, "alpha", 5) == 0);
     S3_ASSERT(value.len == 0);
+}
+
+/*
+ * the UBSan pin of the empty value: the value of a zero wire length
+ * may carry the NULL data (the wire carries no bytes for it), and the
+ * insert paths copy value->data unconditionally - the zero-length
+ * memcpy with the null source is the undefined behavior the
+ * sanitizers flag.  the field must insert, look up and encode clean
+ * through both the receiving table and the encoder table
+ */
+
+static void
+s3_test_null_empty_value(s3_test_env_t *e)
+{
+    u_char           *base;
+    u_char           *p, sec[256];
+    s3_str_t          name, value;
+    s3_quic_stream_t *qs;
+    s3_connection_t  *sc, *enc;
+
+    name.data = (u_char *)"beta";
+    name.len = 4;
+
+    /* the empty value rides the null data (the receiving table) */
+
+    value.data = NULL;
+    value.len = 0;
+
+    base = (u_char *)(uintptr_t)e->h3c->table.insert_count;
+
+    S3_ASSERT(s3_h3_insert(e->c, &name, &value) == S3_OK);
+    S3_ASSERT(e->h3c->table.insert_count == (uint64_t)(uintptr_t)base + 1);
+
+    S3_ASSERT(s3_h3_lookup(e->c, (uint64_t)(uintptr_t)base, &name, &value) == S3_OK);
+    S3_ASSERT(name.len == 4 && s3_memcmp(name.data, "beta", 4) == 0);
+    S3_ASSERT(value.len == 0);
+
+    /* the encoder side: the same {NULL, 0} value inserts into the
+     * peer-armed encoder table and rides the literal fallback of the
+     * section (the instruction encode + the entry copy + the field
+     * line encode all touch the value bytes) */
+
+    qs = s3_pcalloc(e->ctx.pool, sizeof(s3_quic_stream_t));
+    S3_ASSERT(qs != NULL);
+    qs->parent = e->c;
+
+    sc = s3_test_new_stream(e);
+    S3_ASSERT(sc != NULL);
+    sc->data = qs;
+
+    enc = s3_test_new_stream(e);
+    S3_ASSERT(enc != NULL);
+
+    e->h3c->known_streams[S3_H3_STREAM_ENCODER] = enc;
+    enc->send_chain = s3_test_send_chain;
+
+    S3_ASSERT(s3_h3_enc_capacity(e->c, 4096) == S3_OK);
+
+    value.data = NULL;
+    value.len = 0;
+
+    p = sec;
+    p = s3_h3_enc_field(sc, p, &name, &value);
+    S3_ASSERT((uintptr_t)(p - sec) > 1);
+
+    S3_ASSERT(e->h3c->encoder.nelts == 1);
+    S3_ASSERT(e->h3c->encoder.elts[0]->value.len == 0);
+
+    e->h3c->known_streams[S3_H3_STREAM_ENCODER] = NULL;
 }
 
 /*
@@ -998,6 +1097,7 @@ s3_test_h3_qpack(void)
     s3_test_static_table(&e);
     s3_test_dynamic_table(&e);
     s3_test_empty_value(&e);
+    s3_test_null_empty_value(&e);
 
     s3_test_close(e.fd);
 

@@ -379,6 +379,43 @@ s3_ssl_mkdir(const char *dir)
 }
 
 /*
+ * the full write of the cache paths (the ticket persist): the loop
+ * rides the short writes and the EINTR, 0 when the whole length
+ * landed, -1 on any failure (the non-blocking short shape included -
+ * the caller unlinks its temp and keeps the old file)
+ */
+
+int
+s3_ssl_write_full(int fd, const void *buf, size_t len)
+{
+    const u_char *p = buf;
+    size_t        left = len;
+
+    while (left > 0) {
+
+        ssize_t w = write(fd, p, left);
+
+        if (w < 0) {
+
+            if (errno == EINTR) {
+                continue;
+            }
+
+            return -1;
+        }
+
+        if (w == 0) {
+            return -1;
+        }
+
+        p += w;
+        left -= (size_t)w;
+    }
+
+    return 0;
+}
+
+/*
  * the ticket cache line of the key: the whole file rewrites on every
  * store, the other hosts' lines ride through (the tmp+rename swap,
  * the owner-only mode)
@@ -493,16 +530,14 @@ s3_ssl_ticket_persist(s3_ssl_t *ssl, SSL_SESSION *session)
     }
 
     {
-        ssize_t w;
-        int     ok = 1;
+        int ok;
 
-        /* the key-flag-hex line (the same form the load reads) */
+        /* the key-flag-hex line (the same form the load reads): the
+         * full write or nothing - the partial body of a short write
+         * must never ride the rename over the good cache */
 
-        w = write(fd, body, strlen(body));
-        ok = ok && w >= 0;
-
-        w = write(fd, newline, strlen(newline));
-        ok = ok && w >= 0;
+        ok = s3_ssl_write_full(fd, body, strlen(body)) == 0 &&
+             s3_ssl_write_full(fd, newline, strlen(newline)) == 0;
 
         (void)close(fd);
 

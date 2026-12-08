@@ -23,11 +23,26 @@
 #include <s3_h3.h>
 
 /*
- * ssh3-c: the reference takes the per-buffer size of
- * large_client_header_buffers from the http core config; until a config
- * layer exists the nginx default (8k) is fixed
+ * ssh3-c: the reference reads the per-buffer size of
+ * large_client_header_buffers from the http core config; the nginx
+ * default (8k) breaks the ssh3 CONNECT, the authorization header
+ * rides an OIDC token of up to ~8.3 KiB, so the limit follows the
+ * section budget until a config layer exists
  */
-#define S3_H3_MAX_FIELD_SIZE 8192
+#define S3_H3_MAX_FIELD_SIZE 16384
+
+/*
+ * ssh3-c: the per-section bounds of the amplification gate.  Every
+ * field line of a section allocates off the never-reset connection
+ * pool before authentication (the dynamic-table references copy the
+ * name and the value), so an unbounded count or decoded size turns
+ * one wire byte into kilobytes of pool memory for the connection
+ * life.  the CONNECT of the ssh3 client carries one ~8.3 KiB
+ * authorization header plus a handful of small fields, the responses
+ * are tiny
+ */
+#define S3_H3_MAX_FIELDS       128
+#define S3_H3_MAX_SECTION_SIZE 16384
 
 /* ssh3-c: NGX_MAX_INT_T_VALUE equivalent (s3_int_t is intptr_t) */
 #define S3_MAX_INT_T_VALUE 0x7fffffffffffffffLL
@@ -4489,6 +4504,9 @@ s3_h3_parse_headers(s3_connection_t *c, s3_h3_parse_headers_t *st, s3_buf_t *b)
 
             s3_log_debug0(S3_LOG_DEBUG_EVENT, c->log, 0, "http3 parse headers");
 
+            st->nfields = 0;
+            st->size = 0;
+
             st->state = sw_type;
 
             /* fall through */
@@ -4590,6 +4608,22 @@ s3_h3_parse_headers(s3_connection_t *c, s3_h3_parse_headers_t *st, s3_buf_t *b)
 
             if (rc != S3_DONE) {
                 return rc;
+            }
+
+            /*
+             * ssh3-c: the amplification gate of the section (the
+             * reference caps the literal size alone): the field
+             * lines allocate off the never-reset connection pool
+             * before authentication, the count and the decoded size
+             * bound the wire-to-pool growth
+             */
+
+            st->nfields++;
+            st->size += st->field_rep.field.name.len + st->field_rep.field.value.len;
+
+            if (st->nfields > S3_H3_MAX_FIELDS || st->size > S3_H3_MAX_SECTION_SIZE) {
+                s3_log_error(S3_LOG_INFO, c->log, 0, "client exceeded field section limit");
+                return S3_H3_ERR_EXCESSIVE_LOAD;
             }
 
             if (st->length == 0) {

@@ -104,4 +104,12 @@ ssize_t s3_ssh3_sftp_srv_output(s3_ssh3_sftp_srv_t *t, u_char *buf, size_t size)
 
 unsigned s3_ssh3_sftp_srv_protocol_error(const s3_ssh3_sftp_srv_t *t);
 
+/*
+ * releases every open handle (the files and the directories): the
+ * channel teardown calls it before the pool dies, the client CLOSE
+ * never arrives for a dropped channel
+ */
+
+void s3_ssh3_sftp_srv_free(s3_ssh3_sftp_srv_t *t);
+
 #endif /* _S3_SSH3_SFTP_SRV_H_INCLUDED_ */

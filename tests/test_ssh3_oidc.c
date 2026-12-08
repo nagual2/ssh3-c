@@ -134,22 +134,14 @@ t_jwks_doc(char *doc, size_t max, const char *jwk1, const char *jwk2)
  */
 
 static int
-t_mint(EVP_PKEY *key, int ec, const char *kid, const char *payload, char *out, size_t out_max)
+t_mint_hdr(EVP_PKEY *key, int ec, const char *hdr_json, const char *payload, char *out,
+           size_t out_max)
 {
-    const char *alg = ec ? "ES256" : "RS256";
-    char        hdr[128];
     u_char      sig[512], raw[64];
     size_t      hdr_raw, pay_raw, sig_len, off;
     EVP_MD_CTX *md;
-    int         n;
 
-    n = snprintf(hdr, sizeof(hdr), "{\"alg\":\"%s\",\"typ\":\"JWT\",\"kid\":\"%s\"}", alg, kid);
-
-    if (n <= 0) {
-        return -1;
-    }
-
-    hdr_raw = t_b64url((const u_char *)hdr, (size_t)n, out);
+    hdr_raw = t_b64url((const u_char *)hdr_json, s3_strlen(hdr_json), out);
 
     if (hdr_raw + 1 >= out_max) {
         return -1;
@@ -205,6 +197,52 @@ t_mint(EVP_PKEY *key, int ec, const char *kid, const char *payload, char *out, s
     off += pay_raw + 1;
     off += t_b64url(sig, sig_len, (u_char *)out + off);
     out[off] = '\0';
+
+    return 0;
+}
+
+static int
+t_mint(EVP_PKEY *key, int ec, const char *kid, const char *payload, char *out, size_t out_max)
+{
+    const char *alg = ec ? "ES256" : "RS256";
+    char        hdr[128];
+    int         n;
+
+    n = snprintf(hdr, sizeof(hdr), "{\"alg\":\"%s\",\"typ\":\"JWT\",\"kid\":\"%s\"}", alg, kid);
+
+    if (n <= 0) {
+        return -1;
+    }
+
+    return t_mint_hdr(key, ec, hdr, payload, out, out_max);
+}
+
+/*
+ * the same json grown to the exact total length: the pad claim of
+ * 'x' fills the tail (the closing brace of the source is replaced)
+ */
+
+static int
+t_json_padded(char *dst, size_t dst_max, const char *json, size_t total)
+{
+    size_t len, n;
+
+    len = s3_strlen(json);
+
+    if (total < len + 10 || total + 1 > dst_max) {
+        return -1;
+    }
+
+    n = (size_t)snprintf(dst, dst_max, "%.*s,\"pad\":\"", (int)len - 1, json);
+
+    if (n <= 0 || n + 2 > total) {
+        return -1;
+    }
+
+    s3_memset(dst + n, 'x', total - 2 - n);
+    dst[total - 2] = '"';
+    dst[total - 1] = '}';
+    dst[total] = '\0';
 
     return 0;
 }
@@ -882,6 +920,199 @@ s3_test_jwks_fetch_grace(void)
     return s3_test_failures;
 }
 
+/*
+ * the bounds of the token the client brings and of the documents the
+ * provider serves: every segment and every decoded json string lands
+ * in a fixed buffer, the overlong input refuses before its first
+ * write (the pass 5 review P0: the segment lengths rode unchecked
+ * into the base64 decoder, the ordinary characters of a json string
+ * into alg[8] / kid[64] / nonce[128]); the limits mirror the module
+ */
+
+#define T_HDR_MAX     512
+#define T_PAYLOAD_MAX 4096
+#define T_TOKEN_MAX   16384
+
+static int
+s3_test_verify_bounds(void)
+{
+    static char         token[T_TOKEN_MAX];
+    char                aaa[201];
+    char                jwk[1024], doc[2048], big[12288], buf[8192];
+    char                payload[512], fat[T_PAYLOAD_MAX + 16], hdr[T_HDR_MAX + 8];
+    long long           exp;
+    size_t              base, n;
+    s3_int_t            rc;
+    s3_str_t            obj;
+    s3_ssh3_oidc_jwks_t jwks;
+
+    exp = (long long)time(NULL) + 600;
+
+    s3_memzero(&jwks, sizeof(jwks));
+    s3_memset(aaa, 'A', 200);
+    aaa[200] = '\0';
+
+    S3_ASSERT(t_jwk_rsa(t_rsa1, "rsa1", jwk, sizeof(jwk)) > 0);
+    t_jwks_doc(doc, sizeof(doc), jwk, NULL);
+    S3_ASSERT(s3_ssh3_oidc_jwks_parse(&jwks, (const u_char *)doc, s3_strlen(doc)) == S3_OK);
+
+    S3_ASSERT(t_payload(payload, sizeof(payload), T_ISSUER, T_AUD, exp, T_NONCE) > 0);
+
+    /* the header decoding to its last byte still verifies: the limit
+     * refuses the byte past it, nothing below it */
+
+    n = (size_t)snprintf(hdr, sizeof(hdr),
+                         "{\"alg\":\"RS256\",\"typ\":\"JWT\",\"kid\":\"rsa1\",\"pad\":\"");
+
+    s3_memset(hdr + n, 'x', T_HDR_MAX - 2 - n);
+    hdr[T_HDR_MAX - 2] = '"';
+    hdr[T_HDR_MAX - 1] = '}';
+    hdr[T_HDR_MAX] = '\0';
+
+    S3_ASSERT(s3_strlen(hdr) == T_HDR_MAX);
+    S3_ASSERT(t_mint_hdr(t_rsa1, 0, hdr, payload, token, sizeof(token)) == 0);
+
+    rc = s3_ssh3_oidc_verify(&jwks, T_ISSUER, T_AUD, token, T_NONCE, time(NULL));
+
+    S3_ASSERT(rc == S3_OK);
+
+    /* the header one byte past its buffer refuses before the decode
+     * (the signature stays valid: the envelope, not the key, decides) */
+
+    hdr[T_HDR_MAX - 2] = 'x';
+    hdr[T_HDR_MAX - 1] = '"';
+    hdr[T_HDR_MAX] = '}';
+    hdr[T_HDR_MAX + 1] = '\0';
+
+    S3_ASSERT(s3_strlen(hdr) == T_HDR_MAX + 1);
+    S3_ASSERT(t_mint_hdr(t_rsa1, 0, hdr, payload, token, sizeof(token)) == 0);
+
+    rc = s3_ssh3_oidc_verify(&jwks, T_ISSUER, T_AUD, token, T_NONCE, time(NULL));
+
+    S3_ASSERT(rc == S3_SSH3_OIDC_EFORM);
+
+    /* the payload rides the same line: its last byte verifies, the
+     * byte past it refuses */
+
+    S3_ASSERT(t_json_padded(fat, sizeof(fat), payload, T_PAYLOAD_MAX) == 0);
+    S3_ASSERT(t_mint(t_rsa1, 0, "rsa1", fat, token, sizeof(token)) == 0);
+
+    rc = s3_ssh3_oidc_verify(&jwks, T_ISSUER, T_AUD, token, T_NONCE, time(NULL));
+
+    S3_ASSERT(rc == S3_OK);
+
+    S3_ASSERT(t_json_padded(fat, sizeof(fat), payload, T_PAYLOAD_MAX + 1) == 0);
+    S3_ASSERT(t_mint(t_rsa1, 0, "rsa1", fat, token, sizeof(token)) == 0);
+
+    rc = s3_ssh3_oidc_verify(&jwks, T_ISSUER, T_AUD, token, T_NONCE, time(NULL));
+
+    S3_ASSERT(rc == S3_SSH3_OIDC_EFORM);
+
+    /* the signature segment past its buffer refuses the same way */
+
+    S3_ASSERT(t_mint(t_rsa1, 0, "rsa1", payload, token, sizeof(token)) == 0);
+
+    n = s3_strlen(token);
+    s3_memset(token + n, 'A', 1400);
+    token[n + 1400] = '\0';
+
+    rc = s3_ssh3_oidc_verify(&jwks, T_ISSUER, T_AUD, token, T_NONCE, time(NULL));
+
+    S3_ASSERT(rc == S3_SSH3_OIDC_EFORM);
+
+    /*
+     * the json strings: the value past its buffer refuses whatever the
+     * segment length allowed (the alg of eight, the kid of sixty-four,
+     * the nonce of 128, the issuer of the url width); the segments
+     * here decode far inside their buffers, so only the string bound
+     * decides
+     */
+
+    n = (size_t)snprintf(big, sizeof(big), "{\"alg\":\"%s\",\"kid\":\"rsa1\"}", aaa);
+
+    base = t_b64url((const u_char *)big, n, token);
+    token[base++] = '.';
+    s3_memcpy(token + base, "e30.c2ln", 8);
+    token[base + 8] = '\0';
+
+    rc = s3_ssh3_oidc_verify(&jwks, T_ISSUER, T_AUD, token, T_NONCE, time(NULL));
+
+    S3_ASSERT(rc == S3_SSH3_OIDC_EFORM);
+
+    n = (size_t)snprintf(big, sizeof(big), "{\"alg\":\"RS256\",\"kid\":\"%s\"}", aaa);
+
+    base = t_b64url((const u_char *)big, n, token);
+    token[base++] = '.';
+    s3_memcpy(token + base, "e30.c2ln", 8);
+    token[base + 8] = '\0';
+
+    rc = s3_ssh3_oidc_verify(&jwks, T_ISSUER, T_AUD, token, T_NONCE, time(NULL));
+
+    S3_ASSERT(rc == S3_SSH3_OIDC_EFORM);
+
+    n = (size_t)snprintf(big, sizeof(big), "{\"alg\":\"RS256\",\"kid\":\"rsa1\"}");
+    base = t_b64url((const u_char *)big, n, token);
+    token[base++] = '.';
+
+    /* the claims gates before the nonce: the token carries the valid
+     * issuer, audience and time, the nonce of 200 lands in the
+     * nonce[128] - the gate answers for the missing and the refused
+     * value alike */
+
+    n = (size_t)t_payload(big, sizeof(big), T_ISSUER, T_AUD, exp, aaa);
+    base += t_b64url((const u_char *)big, n, (u_char *)token + base);
+    token[base++] = '.';
+    s3_memcpy(token + base, "c2ln", 4);
+    token[base + 4] = '\0';
+
+    rc = s3_ssh3_oidc_verify(&jwks, T_ISSUER, T_AUD, token, T_NONCE, time(NULL));
+
+    S3_ASSERT(rc == S3_SSH3_OIDC_ENONCE);
+
+    /* the key set of the provider: the kty of eight and the crv of
+     * sixteen refuse the longer value */
+
+    n = (size_t)snprintf(doc, sizeof(doc), "{\"keys\":[{\"kty\":\"%.*s\",\"kid\":\"k\"}]}", 16,
+                         aaa);
+    S3_ASSERT(s3_ssh3_oidc_jwks_parse(&jwks, (const u_char *)doc, n) == S3_ERROR);
+
+    n = (size_t)snprintf(doc, sizeof(doc),
+                         "{\"keys\":[{\"kty\":\"EC\",\"kid\":\"k\",\"crv\":\"%.*s\"}]}", 32, aaa);
+    S3_ASSERT(s3_ssh3_oidc_jwks_parse(&jwks, (const u_char *)doc, n) == S3_ERROR);
+
+    /*
+     * the token-endpoint answer: the id_token past the caller's buffer
+     * refuses the same way (the client side of the root); the value of
+     * the last byte lands with its terminator
+     */
+
+    n = (size_t)snprintf(big, sizeof(big), "{\"id_token\":\"");
+    s3_memset(big + n, 'x', 9000);
+    big[n + 9000] = '"';
+    big[n + 9001] = '}';
+    big[n + 9002] = '\0';
+
+    obj.data = (u_char *)big;
+    obj.len = s3_strlen(big);
+
+    S3_ASSERT(s3_ssh3_oidc_json_string(&obj, "id_token", buf, sizeof(buf)) == S3_ERROR);
+
+    n = (size_t)snprintf(big, sizeof(big), "{\"id_token\":\"");
+    s3_memset(big + n, 'x', sizeof(buf) - 1);
+    big[n + sizeof(buf) - 1] = '"';
+    big[n + sizeof(buf)] = '}';
+    big[n + sizeof(buf) + 1] = '\0';
+
+    obj.len = s3_strlen(big);
+
+    S3_ASSERT(s3_ssh3_oidc_json_string(&obj, "id_token", buf, sizeof(buf)) == S3_OK);
+    S3_ASSERT(s3_strlen(buf) == sizeof(buf) - 1);
+
+    s3_ssh3_oidc_jwks_clear(&jwks);
+
+    return s3_test_failures;
+}
+
 static int
 s3_test_ssh3_oidc(void)
 {
@@ -904,6 +1135,7 @@ s3_test_ssh3_oidc(void)
     (void)s3_test_jwks_parse();
     (void)s3_test_verify_happy();
     (void)s3_test_verify_rejects();
+    (void)s3_test_verify_bounds();
     (void)s3_test_rotation();
     (void)s3_test_verifier_offline();
     (void)s3_test_verifier_kid_refetch();
