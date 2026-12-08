@@ -1427,6 +1427,9 @@ s3_cli_usage(const char *prog)
             "              ed25519 or rsa)\n"
             "  --trust-store own|system  the anchor set of the dial (the\n"
             "              -o TrustStore twin; the default own)\n"
+            "  --reconnect-new-session  the re-dial of a lost session opens\n"
+            "              a fresh session when the server parked nothing (the\n"
+            "              default closes the connection instead)\n"
             "  --cert pem --key pem  the client certificate of the phase\n"
             "              3: the pair rides the CertificateRequest of the\n"
             "              server (--client-cert-ca wiring of the server)\n"
@@ -3172,6 +3175,34 @@ s3_cli_jump_hop_defaults(s3_cli_jump_hop_t *hop)
  */
 
 static unsigned s3_cli_early_done;
+
+/*
+ * the attach verdict of a re-dial (the wave 21): the server answers the
+ * token-carrying CONNECT with x-ssh3-session-attached - 1 when the
+ * parked session of the token was found, 0 when a fresh session would
+ * open; the previous releases and the foreign servers carry no field.
+ * A reconnect rides into the SAME session or closes the connection,
+ * --reconnect-new-session allows the fresh one.
+ */
+
+#define S3_CLI_ATTACH_UNKNOWN 0
+#define S3_CLI_ATTACH_YES     1
+#define S3_CLI_ATTACH_NO      2
+
+static unsigned s3_cli_attach_state;          /* the answer of the current dial */
+static unsigned s3_cli_resp_done;             /* the header section of the answer is over */
+static unsigned s3_cli_reconnect_dial;        /* a session of this process was lost */
+static unsigned s3_cli_reconnect_new_session; /* --reconnect-new-session */
+
+/* SSH3C_RECONNECT_DIAG: the linux repro of the reconnect (the e2e
+ * gate) - the file named by it arms the loss of the live session once */
+
+#if !(S3_WIN32)
+
+static const char *s3_cli_reconnect_diag;
+static unsigned    s3_cli_reconnect_diag_read;
+
+#endif
 
 /*
  * the session token of the wave 16: the 16 random bytes hexed, sent
@@ -5929,6 +5960,13 @@ s3_cli_ctrl_read(s3_event_t *ev)
             if (rc == S3_OK || rc == S3_DONE) {
 
                 s3_str_t *name = &s3_cli_h3parse.field_rep.field.name;
+
+                /* the end of the header section: the reconnect verdict
+                 * waits for it (a split response must not decide early) */
+
+                if (rc == S3_DONE) {
+                    s3_cli_resp_done = 1;
+                }
                 s3_str_t *value = &s3_cli_h3parse.field_rep.field.value;
 
                 if (name->len == 7 && memcmp(name->data, ":status", 7) == 0) {
@@ -5982,6 +6020,17 @@ s3_cli_ctrl_read(s3_event_t *ev)
 
                     /* the server header follows the status: the
                      * capability of the peer rides it (PLAN.md 9, B8) */
+
+                    continue;
+                }
+
+                if (name->len == 23 && memcmp(name->data, "x-ssh3-session-attached", 23) == 0) {
+
+                    /* the attach verdict of the server (the wave 21) */
+
+                    s3_cli_attach_state = (value->len == 1 && value->data[0] == '1')
+                                              ? S3_CLI_ATTACH_YES
+                                              : S3_CLI_ATTACH_NO;
 
                     continue;
                 }
@@ -15323,6 +15372,18 @@ main(int argc, char **argv)
                 s3_cli_oidc_raw = argv[n + 1];
                 value = argv[n + 1];
 
+            } else if (strcmp(argv[n], "--reconnect-new-session") == 0) {
+
+                /* the re-dial of a lost session may open a fresh one when
+                 * the server parked nothing (the wave 21): the default
+                 * closes the connection instead */
+
+                s3_cli_reconnect_new_session = 1;
+
+                /* the flag word alone leaves the command line */
+
+                drop = 1;
+
             } else if (strcmp(argv[n], "-C") == 0 && n + 1 < argc && argv[n + 1][0] != '-') {
 
                 /*
@@ -17019,6 +17080,28 @@ main(int argc, char **argv)
                 qc->path->max_mtu = S3_CLI_JUMP_INNER_MTU;
             }
 
+#if !(S3_WIN32)
+
+            /*
+             * the linux repro of the reconnect (the e2e gate of the wave
+             * 21): the file named by SSH3C_RECONNECT_DIAG arms the loss
+             * of the live session once - the win console rides the real
+             * loss into the same dispatch, the plain run never reads it
+             */
+
+            if (!s3_cli_reconnect_diag_read) {
+                s3_cli_reconnect_diag_read = 1;
+                s3_cli_reconnect_diag = getenv("SSH3C_RECONNECT_DIAG");
+            }
+
+            if (s3_cli_reconnect_diag != NULL && s3_cli_phase == S3_CLI_PH_SESSION &&
+                access(s3_cli_reconnect_diag, F_OK) == 0) {
+                s3_cli_reconnect_diag = NULL;
+                s3_cli_reconnect_pending = 1;
+                break;
+            }
+#endif
+
             /* the handshake: the cert pins, the JWT signs, the h3
              * session and the CONNECT stream come up */
 
@@ -17058,6 +17141,9 @@ main(int argc, char **argv)
                     s3_cli_req_sent = 0;
                     s3_cli_status = 0;
                     s3_cli_resp_len = 0;
+
+                    s3_cli_attach_state = S3_CLI_ATTACH_UNKNOWN;
+                    s3_cli_resp_done = 0;
 
                     memset(&s3_cli_h3parse, 0, sizeof(s3_cli_h3parse));
                 }
@@ -17124,6 +17210,9 @@ main(int argc, char **argv)
                     s3_cli_status_seen = 0;
                     s3_cli_status = 0;
                     s3_cli_resp_len = 0;
+
+                    s3_cli_attach_state = S3_CLI_ATTACH_UNKNOWN;
+                    s3_cli_resp_done = 0;
 
                     memset(&s3_cli_h3parse, 0, sizeof(s3_cli_h3parse));
 
@@ -17195,6 +17284,42 @@ main(int argc, char **argv)
 
                 } else {
                     s3_cli_req_sent = 1;
+                }
+            }
+
+            /*
+             * the reconnect verdict (the wave 21): a re-dial after a lost
+             * session rides into the SAME session or closes the
+             * connection - the ssh3-c server of this release names the
+             * outcome in x-ssh3-session-attached (the absent field of
+             * the previous releases and the foreign servers keeps the
+             * previous shape).  The fresh answer closes the run unless
+             * --reconnect-new-session rides; a response split on the
+             * wire waits for the end of its header section - the
+             * branches below must not start a session on a half-read
+             * verdict
+             */
+
+            if (s3_cli_reconnect_dial && !s3_cli_no_session && !s3_cli_cm_master &&
+                !s3_cli_jump_on && s3_cli_status_seen && s3_cli_status == 200) {
+
+                if (!s3_cli_resp_done) {
+                    continue;
+                }
+
+                if (s3_cli_attach_state == S3_CLI_ATTACH_NO && !s3_cli_reconnect_new_session) {
+
+                    /*
+                     * the plain exit: the common teardown closes the
+                     * connection once - a close here would meet its own
+                     * second one (the "already closed" alert on stderr
+                     * of the scripted -n run)
+                     */
+
+                    fprintf(stderr, "ssh3: the session is gone on the server, the reconnect opens "
+                                    "no new session (--reconnect-new-session allows it)\n");
+                    s3_cli_rc = S3_CLI_EXIT_ERROR;
+                    break;
                 }
             }
 
@@ -17686,6 +17811,15 @@ main(int argc, char **argv)
 
             s3_cli_reconnect_pending = 0;
 
+            /* the loss of a session that lived: every later dial of this
+             * process is a re-dial (the verdict of the wave 21); a dial
+             * that never reached its 200 leaves the flag alone - the
+             * retries of the first dial ride the fresh shape */
+
+            if (s3_cli_status_seen && s3_cli_status == 200) {
+                s3_cli_reconnect_dial = 1;
+            }
+
             /* the automatic mode (-n): the retries cover the server
              * parking window, the exhausted budget exits the script
              * with the error (the single line, no banners) */
@@ -17733,6 +17867,14 @@ s3_cli_teardown(void)
     s3_cli_console_done();
 
     s3_cli_teardown_net();
+
+    /* the words of the command line outlive every dial of the run: the
+     * pool goes with the process teardown alone */
+
+    if (s3_cli_pool != NULL) {
+        s3_destroy_pool(s3_cli_pool);
+        s3_cli_pool = NULL;
+    }
 
     s3_cli_net_cleanup();
 }
@@ -17960,9 +18102,12 @@ s3_cli_teardown_net(void)
 
     s3_event_ctx_shutdown(&s3_cli_ctx);
 
-    /* the command and the sftp operands ride the client pool (they
-     * die with it); the cm exec and the sftp io buffers stay the
-     * malloc kind */
+    /* the command, the sftp operands and the notes ride the client pool:
+     * the words of the command line live the whole process, the re-dial
+     * of a reconnect sends the command again (the wave 21 - the pool
+     * used to die here and the fresh session of the re-dial rode the
+     * freed text), s3_cli_teardown() releases it; the cm exec and the
+     * sftp io buffers stay the malloc kind */
 
     free(s3_cli_cm_exec);
     s3_cli_cm_exec = NULL;
@@ -17972,11 +18117,6 @@ s3_cli_teardown_net(void)
 
     free(s3_cli_sftp_buf);
     s3_cli_sftp_buf = NULL;
-
-    if (s3_cli_pool != NULL) {
-        s3_destroy_pool(s3_cli_pool);
-        s3_cli_pool = NULL;
-    }
 }
 
 /*
@@ -18012,6 +18152,12 @@ s3_cli_reconnect_reset(void)
     s3_cli_esc_hit = 0;
     s3_cli_esc_line_start = 1;
     s3_cli_chan_dead = 0;
+
+    /* the attach verdict dies with the answer of the dead dial (the
+     * wave 21); the reconnect_dial stays: every later dial re-enters */
+
+    s3_cli_attach_state = S3_CLI_ATTACH_UNKNOWN;
+    s3_cli_resp_done = 0;
 
     memset(&s3_cli_h3parse, 0, sizeof(s3_cli_h3parse));
 

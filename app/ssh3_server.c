@@ -2040,6 +2040,25 @@ s3_srv_h3_send_status(s3_srv_preauth_t *pa, unsigned code)
         p = s3_h3_enc_field(pa->sc, p, &name, &value);
     }
 
+    /*
+     * the attach verdict of the re-dial (the wave 21): the token of the
+     * request names the parked session and the lookup rode before this
+     * answer - the client of a reconnect closes on the fresh one unless
+     * it opted into the new session.  The field rides only the
+     * token-carrying 200: the rest keeps the old wire shape and the
+     * clients of the previous releases never look at it
+     */
+
+    if (code == 200 && pa->token_len > 0) {
+        s3_str_t name = s3_string("x-ssh3-session-attached");
+        s3_str_t value;
+
+        value.data = (u_char *)(pa->attach != NULL ? "1" : "0");
+        value.len = 1;
+
+        p = s3_h3_enc_field(pa->sc, p, &name, &value);
+    }
+
     sec_len = (size_t)(p - sec);
 
     pa->out[0] = S3_H3_FRAME_HEADERS;
