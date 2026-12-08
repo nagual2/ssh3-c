@@ -1092,6 +1092,8 @@ test_ssl_ticket_key_file(void)
  *                                          verdict error (unknown ca)
  */
 
+#if !(S3_WIN32)
+
 /*
  * the full write behind the ticket cache swap: the regular file takes
  * the whole length, the filled non-blocking pipe reports the failure
@@ -1174,6 +1176,8 @@ test_ssl_write_full(void)
 
     return s3_test_failures;
 }
+
+#endif /* !(S3_WIN32): the pipe and the fcntl shapes of the posix os layer */
 
 /*
  * the client certificates of the server (the phase 3): the
@@ -1376,7 +1380,9 @@ s3_test_quic_ssl(void)
 
     test_ssl_create();
     test_ssl_ticket_key_file();
+#if !(S3_WIN32)
     test_ssl_write_full();
+#endif
     test_quic_tls_handshake();
     test_transport_params_roundtrip();
     test_connid_bounds();

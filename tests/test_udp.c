@@ -466,7 +466,9 @@ s3_test_udp_fb_drain(int rsd)
     ssize_t n;
 
     for (;;) {
-        n = recvfrom(rsd, s3_test_udp_fb_recv, sizeof(s3_test_udp_fb_recv), 0, NULL, NULL);
+        /* the winsock recvfrom takes char *: the unsigned buffer rides the cast */
+
+        n = recvfrom(rsd, (void *)s3_test_udp_fb_recv, sizeof(s3_test_udp_fb_recv), 0, NULL, NULL);
 
         if (n <= 0) {
             break;

@@ -41,6 +41,7 @@
 #include <sys/socket.h>
 #endif
 
+#include <s3_nonblocking.h>
 #include <s3_https_fetch.h>
 #include <s3_ssh3_aia.h>
 #include "s3_test.h"
@@ -1035,12 +1036,14 @@ s3_aia_tcp_listen(unsigned *port_out)
  * keeps the abandoned dials of the failed handshakes alive and the
  * next child would accept the dead one instead of its own */
 
+#if !defined(S3_WIN32)
+
 static void
 s3_aia_tcp_drain(int lfd)
 {
-    int fl = fcntl(lfd, F_GETFL);
+    /* the portable non-blocking switch (the fcntl shape is posix only) */
 
-    if (fl == -1 || fcntl(lfd, F_SETFL, fl | O_NONBLOCK) == -1) {
+    if (s3_nonblocking(lfd) != S3_OK) {
         return;
     }
 
@@ -1055,6 +1058,8 @@ s3_aia_tcp_drain(int lfd)
         s3_test_close(cfd);
     }
 }
+
+#endif /* !S3_WIN32: every caller of the drain rides the posix legs */
 
 /*
  * the stall leg of the real fetch (the A-2 residual): the endpoint
@@ -1084,7 +1089,6 @@ static int
 test_fetch_stall(void)
 {
     char     url[128];
-    time_t   t0;
     int      lfd;
     unsigned port = 0;
 
@@ -1096,9 +1100,10 @@ test_fetch_stall(void)
     /* nothing accepts, nothing reads, nothing writes back - the
      * request rides the kernel backlog alone */
 
-    t0 = time(NULL);
-
 #if !defined(S3_WIN32)
+
+    time_t t0 = time(NULL);
+
     (void)signal(SIGALRM, s3_aia_stall_watch);
     s3_aia_stall_fired = 0;
 
@@ -1186,7 +1191,7 @@ static int
 test_chase_rebind(void)
 {
     char      url[128], aia[160];
-    int       lfd, cfd, fl;
+    int       lfd, cfd;
     unsigned  port = 0;
     X509     *leaf;
     EVP_PKEY *leaf_key;
@@ -1237,9 +1242,7 @@ test_chase_rebind(void)
 
     /* the loopback endpoint stayed quiet */
 
-    fl = fcntl(lfd, F_GETFL);
-    S3_ASSERT(fl != -1);
-    S3_ASSERT(fcntl(lfd, F_SETFL, fl | O_NONBLOCK) != -1);
+    S3_ASSERT(s3_nonblocking(lfd) == S3_OK);
 
     cfd = accept(lfd, NULL, NULL);
     S3_ASSERT(cfd == -1);
