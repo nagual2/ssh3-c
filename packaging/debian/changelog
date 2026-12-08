@@ -1,3 +1,15 @@
+ssh3-c (0.5.23-1) unstable; urgency=medium
+
+  * New upstream release 0.5.23: the pass-5 security audit of PR #15
+    lands (the OIDC and JWT bounds, the QUIC guards, the frame sizes
+    of the client, the datagram gate of the server, the sftp and the
+    AIA trust fixes) with the QPACK static table of nginx 1.31.9; the
+    reconnect rides into the same session or closes the connection
+    (--reconnect-new-session allows the fresh one); the stale ICMP
+    report of a gone peer no longer closes the next handshake of an
+    IPv6 or dual-stack listener; the fuzz harness releases the QPACK
+    table of the hand-made session
+
 ssh3-c (0.5.22-1) unstable; urgency=medium
 
   * New upstream release 0.5.22: the release line moves to main (the
