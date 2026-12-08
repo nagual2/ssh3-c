@@ -308,7 +308,8 @@ test_enter_guard(void)
 static int
 test_drop_and_lexical(void)
 {
-    uint32_t uid = (uint32_t)getuid();
+    uint32_t self = (uint32_t)getuid();
+    uint32_t uid = self;
     uint32_t gid = (uint32_t)getgid();
 
     /* a drop to uid 0 is no drop (SF-1): the target of zero refuses
@@ -316,6 +317,27 @@ test_drop_and_lexical(void)
      * the verdict is the same error) */
 
     S3_ASSERT(s3_ssh3_sftp_jail_drop(0, gid) == S3_ERROR);
+
+    /* the root runner (the alpine container job rides as root): the
+     * identity of the process is the refused zero itself, the lawful
+     * drop needs an unprivileged target - the nobody of the system
+     * carries it (the drop hands the test process over to it, which
+     * is why the drop runs last) */
+
+    if (self == 0) {
+        struct passwd *pw = getpwnam("nobody");
+
+        if (pw == NULL) {
+            printf("FAIL %s:%d: the root runner carries no nobody to drop to\n",
+                   __FILE__, __LINE__);
+            s3_test_failures++;
+
+            return s3_test_failures;
+        }
+
+        uid = (uint32_t)pw->pw_uid;
+        gid = (uint32_t)pw->pw_gid;
+    }
 
     /* the permanent drop: the identity of an unprivileged drop does
      * not change, and the restore of the root stays impossible */
@@ -329,8 +351,8 @@ test_drop_and_lexical(void)
 
     S3_ASSERT(s3_ssh3_sftp_jail_lexical_check(0) == S3_DECLINED);
     S3_ASSERT(s3_ssh3_sftp_jail_lexical_check(1000) == S3_OK);
-    S3_ASSERT(s3_ssh3_sftp_jail_lexical_check(uid)
-              == (uid == 0 ? S3_DECLINED : S3_OK));
+    S3_ASSERT(s3_ssh3_sftp_jail_lexical_check(self)
+              == (self == 0 ? S3_DECLINED : S3_OK));
 
     return s3_test_failures;
 }

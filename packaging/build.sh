@@ -85,11 +85,16 @@ die() { printf 'build.sh: %s\n' "$1"; exit 1; }
 #
 # the pool churn of Debian purges the superseded binary revisions -
 # the fetch walks the candidates and takes the first answer (the
-# bundled .so pair is what matters, the minor revision rides along)
+# bundled .so pair is what matters, the minor revision rides along).
+# LIBSSL3T64_VERS lists the 3.5.x versions of the trixie pool, the
+# newest first (it survives the churn the longest); when every answer
+# is a 404 the pool churned again - list the directory and refresh
+# the list:
+#   curl -s "$LIBSSL3T64_POOL" | grep -o 'libssl3t64_3\.5\.[^"]*_amd64\.deb'
 
 BUNDLE_LIB_DIR=/usr/lib/ssh3-c/lib
-LIBSSL3T64_BASE="https://deb.debian.org/debian/pool/main/o/openssl/libssl3t64_3.5.7-1~"
-LIBSSL3T64_REVS="deb13u3 deb13u2 deb13u4"
+LIBSSL3T64_POOL="https://deb.debian.org/debian/pool/main/o/openssl/"
+LIBSSL3T64_VERS="3.5.10-1~deb13u1 3.5.9-1~deb13u1"
 BUNDLE_CACHE="$OUT_DIR/cache"
 BUNDLE_STAGE="$STAGE_ROOT/bundle"
 BUNDLE_DEB_ROOT="$BUNDLE_STAGE/root"
@@ -156,13 +161,13 @@ fetch_bundle() {
     else
         mkdir -p "$BUNDLE_CACHE"
 
-        # the candidate walk: the newest revision first, the cache
+        # the candidate walk: the newest version first, the cache
         # hits ride before the network (the cache file name follows
-        # the revision that supplied it)
+        # the version that supplied it)
 
-        for rev in $LIBSSL3T64_REVS; do
+        for ver in $LIBSSL3T64_VERS; do
 
-            deb="$BUNDLE_CACHE/libssl3t64_3.5.7-1~${rev}_${DEB_ARCH}.deb"
+            deb="$BUNDLE_CACHE/libssl3t64_${ver}_${DEB_ARCH}.deb"
 
             if [ -e "$deb" ]; then
                 break
@@ -170,7 +175,7 @@ fetch_bundle() {
 
             log "fetching the bundle source: $(basename "$deb")"
 
-            if fetch_url "${LIBSSL3T64_BASE}${rev}_${DEB_ARCH}.deb" "$deb"; then
+            if fetch_url "${LIBSSL3T64_POOL}libssl3t64_${ver}_${DEB_ARCH}.deb" "$deb"; then
                 break
             fi
 
@@ -180,7 +185,7 @@ fetch_bundle() {
         done
 
         [ -n "$deb" ] \
-            || die "no libssl3t64 revision of the pool answered (${LIBSSL3T64_REVS}) - provide LIBSSL_SRC=<deb|url|dir> or LOCAL_OPENSSL_DIR=<dir with a local OpenSSL 3.5 build>"
+            || die "no libssl3t64 candidate of the pool answered (${LIBSSL3T64_VERS}) - the pool churned: list ${LIBSSL3T64_POOL} and refresh LIBSSL3T64_VERS, or provide LIBSSL_SRC=<deb|url|dir> or LOCAL_OPENSSL_DIR=<dir with a local OpenSSL 3.5 build>"
     fi
 
     # the Debian deb layout: the multiarch directory + the copyright
