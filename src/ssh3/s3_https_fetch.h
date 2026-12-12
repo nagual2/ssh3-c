@@ -71,4 +71,16 @@ s3_int_t s3_https_fetch_chase(const char *url, unsigned timeout_sec,
                               const struct sockaddr_storage *addrs, size_t n_addr,
                               X509_STORE *store, unsigned *status, s3_str_t *response);
 
+/*
+ * the socket timeout pair of the fetch (the SO_RCVTIMEO and the
+ * SO_SNDTIMEO of one connected socket) in the platform units - the
+ * timeval of the seconds on the unix, the dword of the milliseconds
+ * on the winsock (the SSHFP rule; the flat timeval of the first cut
+ * rode the little-endian tv_sec into the winsock read as 5
+ * MILLISECONDS and every WAN handshake of the windows fetch died in
+ * the read).  sec is the caller-shaped cap of one phase
+ */
+
+void s3_https_socket_timeouts(int fd, long sec);
+
 #endif /* _S3_HTTPS_FETCH_H_INCLUDED_ */

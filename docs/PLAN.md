@@ -402,7 +402,7 @@ cert-verify при инвокации из харнесса умирает на 
 | 3 | Раскатка: Windows — `C:\Program Files\ssh3\{ssh3.exe,ssh3-cert.exe}` (bak `pre-0.5.17`); WSL — deb 0.5.17-1 ×3 + ssh3-cert; igal — server-bundle+libssl, socket active; minisforum — server+client+libssl + ssh3-cert, демон свежий | все четыре поверхности 0.5.17 |
 | 4 | Верификация живыми диалами: WSL self-dial exec OK; Windows → igal :8444 по IP `-insecure` — exec OK (ai); версии `-V` 0.5.17 на всех | клиент и демоны 0.5.17 совместимы end-to-end |
 | 5 | **Находка: SAN/пин-ландшафт DDNS-алиасов** — серты демонов покрывают ipv64 DNS-имена (minisforum.ipv64.de, igal.ipv64.net); диалы по алиасам (nim-rotator.mooo.com) и по IP честно отказывают матрицей (chain-OK + SAN-мисс → DECLINE) — старые пины маскировали алиасы; продление LE убрало маску. Решение владельца: перевыпуск сертов с нужными SAN (IP + алиасы) или смена имён диала | не дефект клиента |
-| 6 | **Опровергнуто: UDP-v6 тракт жив** — hs=0 на :8444 шёл на livetest-слушатели `0.0.0.0` (v4-only); dual-stack `*:443` (systemd, BindIPv6Only=both) принимает v6 с BOOK25 — живой диал `[GUA]:443` exec OK. Livetest-серверы 8443/8444 сняты по test-lifetime; следующим livetest — dual-stack бинд | ложная находка снята |
+| 6 | **Опровергнуто: UDP-v6 тракт жив** — hs=0 на :8444 шёл на livetest-слушатели `0.0.0.0` (v4-only); dual-stack `*:443` (systemd, BindIPv6Only=both) принимает v6 с Windows-сервера владельца — живой диал `[GUA]:443` exec OK. Livetest-серверы 8443/8444 сняты по test-lifetime; следующим livetest — dual-stack бинд | ложная находка снята |
 | 7 | **Fix: per-address connect cap 5с** (`6381b32`) — общий дедлайн walk'а отдавал первому чёрнодульному адресу всё окно (SYN_SENT 30с, v4 хода не получал); капа при общем дедлайне, S3_CERT_DIAG-маркеры этапов фетча (env-гейт, шедулер-диагностика). ssh3-cert во все каналы: rpm (Source6/7 + %install/%files), apk client (data/), openwrt — отдельные пакеты `ssh3-cert`/`ssh3-cert-bundle` (обёртка LD_LIBRARY_PATH, файлы/usr/bin) (`ee60fac`); CI-матрица dispatch зелёная (43721564387, 5 джоб)
 | 8 | Дифф-проверка пуша: волна несёт только doc-диапазоны IP; реальный GUA §11.2 уже на origin с прежних пушей (приватный репо) | скраб §11.2 — отдельное решение |
 
@@ -669,3 +669,46 @@ RED: нога `test_update_verified` на коде 09b9ac7 — 2 провале�
 проверки (unverified-ответ приземлялся). GREEN: `ctest -R trust_store`
 чисто; полный suite 56/56 в `linux-release` и `linux-asan`;
 `clang-format --dry-run -Werror` по пяти изменённым файлам — чисто.
+
+## 23. Winsock-единицы таймаутов fetcher'а (находка раскатки 0.5.24) (2026-12-12)
+
+Раскатка 0.5.24 на Windows-хосте владельца вскрыла: `ssh3-cert trust-update`
+к curl.se отказывает на каждом адресе — TCP connect проходит, TLS
+замирает и умирает с `SSL_ERROR_SYSCALL`, пустая очередь ошибок; вся
+прогулка из 8 адресов занимает 1,9 с (~230 мс на попытку). schannel
+curl и оба Linux-хоста (WSL, igal) с тем же кодом и той же целью —
+зелёные.
+
+### 23.1. Корень
+
+| № | Факт | Суть |
+|---|------|------|
+| 1 | `s3_https_fetch.c:355` передавал `struct timeval {5,0}` в `SO_RCVTIMEO/SO_SNDTIMEO` | на unix — 5 секунд; winsock ждёт **DWORD миллисекунды**, читает первые 4 байта → little-endian `tv_sec=5` → **5 миллисекунд** |
+| 2 | RTT до curl.se — 10–18 мс | TLS-ответ не приходит за 5 мс → каждый read — `WSAETIMEDOUT` → `SSL_ERROR_SYSCALL`, пустая очередь |
+| 3 | Connect жил | он rides `select()` с корректным таймаутом |
+| 4 | Прецедент в проекте был | `s3_ssh3_sshfp.c` делает правильно (winsock = DWORD msec, канон в комментарии) — fetcher до лечения не дошёл; `s3_ssh3_oidc_client.c` — та же болезнь (латентно) |
+| 5 | Замеченность | HTTPS-fetcher на Windows обслуживает только OIDC/AIA/trust-update — потоки, гонявшиеся в гневе на Linux; Windows-клиент звонит по QUIC (другой сокетный код) |
+
+### 23.2. Что изменилось
+
+| № | Область | Суть | Где |
+|---|---------|------|-----|
+| 1 | Хелпер единиц | `s3_https_socket_timeouts(fd, sec)` — публичный, контракт в `s3_https_fetch.h` (unix timeval / winsock DWORD msec, правило SSHFP); прогулка fetch'а rides его | `src/os/unix/s3_https_fetch.c`, `src/ssh3/s3_https_fetch.h` |
+| 2 | OIDC-колбэк | loopback-listener и соединение браузера — тот же хелпер вместо плоского timeval | `src/ssh3/s3_ssh3_oidc_client.c` |
+| 3 | Тест-пин | `test_fetch_timeout_units` в `test_ssh3_aia.c`: loopback-пара одного процесса, `getsockopt` проверяет единицы (win: DWORD 5000; unix: timeval 5с) — RED на mingw-экзешнике под живым Windows поймал `5 ≠ 5000` (2 ассерта), GREEN после фикса | `tests/test_ssh3_aia.c` |
+
+### 23.3. Приёмка
+
+RED: mingw `test_ssh3_aia.exe` (кросс из WSL) на Windows-хосте — `to == 5000`
+провален ×2 на до-фиксной форме хелпера. GREEN: тот же exe — `OK`;
+ctest 56/56 в `linux-release` и `linux-asan`; полный `windows-core`
+mingw — 0 ошибок/предупреждений; `clang-format` — чисто. Живой
+trust-update на Windows-хосте — приёмка после раскатки 0.5.25 (§22.3
+продолжение).
+
+### 23.4. Остаток (backlog)
+
+| № | Пункт | Почему остался |
+|---|-------|----------------|
+| 1 | Порядок прогулки resolver'а: v6-первый подряд сжигает whole-walk дедлайн на хостах с мёртвым v6 — happy-eyeballs-чередование как у curl | отдельное изменение walk'а, не мешало текущему фиксу (v4 доехал бы при живом бюджете) |
+| 2 | Окна пропадания нативного v4 (наблюдение владельца): в такое окно trust-update невозможен — fail-closed держит прежний бандл | по дизайну; задокументировано в каноне владельца |

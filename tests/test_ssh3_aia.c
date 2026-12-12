@@ -2007,6 +2007,85 @@ s3_aia_fixture_free(void)
     }
 }
 
+/*
+ * the units pin of the fetch timeout pair (the pass over the
+ * winsock canon: the unix timeval carries the seconds, the winsock
+ * dword carries the milliseconds - the flat timeval of the first
+ * cut put the little-endian tv_sec dword under the winsock read and
+ * the windows fetch died in 5 MILLISECONDS, every WAN handshake
+ * with it).  The loopback pair of one process: the connect rides
+ * the backlog, the accept takes it - no fork, no network
+ */
+
+static int
+test_fetch_timeout_units(void)
+{
+    struct sockaddr_in a;
+    socklen_t          alen;
+    int                lfd, cfd, sfd;
+    unsigned           port;
+
+    memset(&a, 0, sizeof(a));
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = htonl(0x7f000001);
+    a.sin_port = 0;
+
+    lfd = socket(AF_INET, SOCK_STREAM, 0);
+    S3_ASSERT(lfd != -1);
+    S3_ASSERT(bind(lfd, (struct sockaddr *)&a, sizeof(a)) == 0);
+    S3_ASSERT(listen(lfd, 4) == 0);
+
+    alen = sizeof(a);
+    S3_ASSERT(getsockname(lfd, (struct sockaddr *)&a, &alen) == 0);
+    port = ntohs(a.sin_port);
+
+    memset(&a, 0, sizeof(a));
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = htonl(0x7f000001);
+    a.sin_port = htons(port);
+
+    cfd = socket(AF_INET, SOCK_STREAM, 0);
+    S3_ASSERT(cfd != -1);
+    S3_ASSERT(connect(cfd, (struct sockaddr *)&a, sizeof(a)) == 0);
+
+    sfd = accept(lfd, NULL, NULL);
+    S3_ASSERT(sfd != -1);
+
+    s3_https_socket_timeouts(cfd, 5);
+
+#if (S3_WIN32)
+    {
+        DWORD to = 0;
+
+        alen = (socklen_t)sizeof(to);
+
+        S3_ASSERT(getsockopt(cfd, SOL_SOCKET, SO_RCVTIMEO, (char *)&to, &alen) == 0);
+        S3_ASSERT(to == 5000);
+        S3_ASSERT(getsockopt(cfd, SOL_SOCKET, SO_SNDTIMEO, (char *)&to, &alen) == 0);
+        S3_ASSERT(to == 5000);
+    }
+#else
+    {
+        struct timeval tv;
+
+        tv.tv_sec = 0;
+        tv.tv_usec = 0;
+        alen = (socklen_t)sizeof(tv);
+
+        S3_ASSERT(getsockopt(cfd, SOL_SOCKET, SO_RCVTIMEO, &tv, &alen) == 0);
+        S3_ASSERT(tv.tv_sec == 5 && tv.tv_usec == 0);
+        S3_ASSERT(getsockopt(cfd, SOL_SOCKET, SO_SNDTIMEO, &tv, &alen) == 0);
+        S3_ASSERT(tv.tv_sec == 5 && tv.tv_usec == 0);
+    }
+#endif
+
+    s3_test_close(cfd);
+    s3_test_close(sfd);
+    s3_test_close(lfd);
+
+    return s3_test_failures;
+}
+
 int
 test_ssh3_aia(void)
 {
@@ -2132,6 +2211,7 @@ test_ssh3_aia(void)
     (void)test_bootstrap();
     (void)test_complete();
     (void)test_fetch_stall();
+    (void)test_fetch_timeout_units();
     (void)test_chase_rebind();
 #if !defined(S3_WIN32)
     (void)test_fetch_auth();

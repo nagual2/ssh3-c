@@ -278,18 +278,18 @@ s3_cli_query_param(const char *target, const char *name, char *buf, size_t buf_m
 s3_int_t
 s3_ssh3_oidc_flow_wait_code(s3_ssh3_oidc_flow_t *f, char *code, size_t code_max)
 {
-    struct timeval tv;
-    char           req[8192], target[2048], got_state[65];
-    const char    *sp;
-    size_t         n;
-    ssize_t        got;
-    int            conn, ok;
-    s3_int_t       rc;
+    char        req[8192], target[2048], got_state[65];
+    const char *sp;
+    size_t      n;
+    ssize_t     got;
+    int         conn, ok;
+    s3_int_t    rc;
 
-    tv.tv_sec = S3_SSH3_OIDC_CLI_TIMEOUT_SEC;
-    tv.tv_usec = 0;
+    /* the timeout pair rides the fetch helper (the platform units:
+     * the timeval of the unix, the dword msec of the winsock - the
+     * flat timeval here rode the 5 MILLISECOND winsock read) */
 
-    (void)setsockopt(f->listen_fd, SOL_SOCKET, SO_RCVTIMEO, s3_oidc_sockopt_val(&tv), sizeof(tv));
+    s3_https_socket_timeouts(f->listen_fd, S3_SSH3_OIDC_CLI_TIMEOUT_SEC);
 
     conn = accept(f->listen_fd, NULL, NULL);
 
@@ -300,7 +300,7 @@ s3_ssh3_oidc_flow_wait_code(s3_ssh3_oidc_flow_t *f, char *code, size_t code_max)
         return S3_ERROR;
     }
 
-    (void)setsockopt(conn, SOL_SOCKET, SO_RCVTIMEO, s3_oidc_sockopt_val(&tv), sizeof(tv));
+    s3_https_socket_timeouts(conn, S3_SSH3_OIDC_CLI_TIMEOUT_SEC);
 
     /* one request line carries the redirect, the rest is drained by
      * the close (the browsers pipeline nothing before the response) */

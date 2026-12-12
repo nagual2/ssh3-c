@@ -172,6 +172,37 @@ s3_https_close(int fd)
 }
 #endif
 
+/*
+ * the timeout pair of one fetch phase in the platform units (the
+ * contract of the header): the timeval of the seconds rides the
+ * unix, the dword of the milliseconds rides the winsock - the flat
+ * timeval of the first cut put the little-endian tv_sec dword under
+ * the winsock read and the windows fetch died in 5 milliseconds
+ */
+
+void
+s3_https_socket_timeouts(int fd, long sec)
+{
+#if (S3_WIN32)
+
+    DWORD to = (DWORD)sec * 1000;
+
+    (void)setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, s3_https_sockopt_val(&to), sizeof(to));
+    (void)setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, s3_https_sockopt_val(&to), sizeof(to));
+
+#else
+
+    struct timeval tv;
+
+    tv.tv_sec = sec;
+    tv.tv_usec = 0;
+
+    (void)setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, s3_https_sockopt_val(&tv), sizeof(tv));
+    (void)setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, s3_https_sockopt_val(&tv), sizeof(tv));
+
+#endif
+}
+
 static BIO *
 s3_https_connect(const char *host, const char *port, unsigned tls, const char *ca_file,
                  X509_STORE *store, const struct sockaddr_storage *addrs, size_t n_addr,
@@ -350,10 +381,7 @@ s3_https_connect(const char *host, const char *port, unsigned tls, const char *c
             tv.tv_sec = S3_HTTPS_CONNECT_CAP_SEC;
         }
 
-        tv.tv_usec = 0;
-
-        (void)setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, s3_https_sockopt_val(&tv), sizeof(tv));
-        (void)setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, s3_https_sockopt_val(&tv), sizeof(tv));
+        s3_https_socket_timeouts(fd, tv.tv_sec);
 
         /* the non-blocking connect capped by the poll: the dead
          * first answer costs the timeout window, not the dial */
