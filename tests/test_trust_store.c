@@ -6,12 +6,19 @@
  * the trust store of the wave 14 (PLAN.md 14, phase 1a): the policy
  * parse, the own build (the embedded roots + the bundle overlays),
  * the system build (the platform paths + the own set, the union
- * never worse than the system alone), the test bundle path hook
+ * never worse than the system alone), the test bundle path hook.
+ * The verified update leg (the pass 6 P6S-08) rides the real
+ * transport against a loopback TLS endpoint: the self-signed peer
+ * the unverified shape accepted refuses, the anchor carrying the
+ * endpoint lands the bundle
  */
 
+#include <openssl/pem.h>
 #include <openssl/x509.h>
 
+#include <errno.h>
 #include <sys/stat.h>
+#include <time.h>
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -20,10 +27,18 @@
 
 #if (S3_WIN32)
 #include <direct.h>
+#else
+#include <arpa/inet.h>
+#include <sys/socket.h>
+#include <sys/wait.h>
 #endif
 
 #include <s3_core.h>
 #include <s3_trust_store.h>
+
+#if !defined(S3_WIN32)
+#include <s3_nonblocking.h>
+#endif
 
 /* the cert fixture and the log of the harness only: the client and
  * the lockstep machines stay out (the unused statics of -Werror) */
@@ -350,6 +365,330 @@ test_bundle_overlay(void)
     return s3_test_failures;
 }
 
+/*
+ * the verified update leg (the pass 6 P6S-08): the default fetch
+ * refuses the plain http scheme before any dial, the self-signed
+ * https endpoint refuses against the client anchors (the SSH3_CA_
+ * BUNDLE the chase store rides), the anchor carrying the endpoint
+ * verifies and the bundle lands.  The forked one-shot TLS server is
+ * the test_ssh3_aia canon shape; the fork legs ride the posix build,
+ * the windows leg keeps the scheme refusal
+ */
+
+#if !defined(S3_WIN32)
+
+static int
+s3_up_tcp_listen(unsigned *port_out)
+{
+    struct sockaddr_in a;
+    socklen_t          alen = sizeof(a);
+    int                fd;
+
+    fd = socket(AF_INET, SOCK_STREAM, 0);
+
+    if (fd == -1) {
+        return -1;
+    }
+
+    memset(&a, 0, sizeof(a));
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = htonl(0x7f000001);
+    a.sin_port = 0;
+
+    if (bind(fd, (struct sockaddr *)&a, sizeof(a)) != 0 || listen(fd, 8) != 0 ||
+        getsockname(fd, (struct sockaddr *)&a, &alen) != 0) {
+        s3_test_close(fd);
+
+        return -1;
+    }
+
+    *port_out = ntohs(a.sin_port);
+
+    return fd;
+}
+
+/* the stale connections of a leg drain behind the fetch: the failed
+ * handshake of leg A must not ride into the accept of leg B */
+
+static void
+s3_up_drain(int lfd)
+{
+    for (;;) {
+
+        int cfd = accept(lfd, NULL, NULL);
+
+        if (cfd == -1) {
+            return;
+        }
+
+        s3_test_close(cfd);
+    }
+}
+
+/* the dial of the parent may take a beat behind the fork and the
+ * listener rides non-blocking (the drain left it there): the accept
+ * waits the bounded window - the aia canon shape */
+
+static int
+s3_up_accept_wait(int lfd, time_t deadline)
+{
+    for (;;) {
+
+        int cfd = accept(lfd, NULL, NULL);
+
+        if (cfd != -1) {
+            return cfd;
+        }
+
+        if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
+            return -1;
+        }
+
+        if (time(NULL) >= deadline) {
+            return -1;
+        }
+
+        usleep(20000);
+    }
+}
+
+static void
+s3_up_https_serve(int lfd, X509 *cert, EVP_PKEY *key, const char *body, size_t blen)
+{
+    char           hdr[128], req[1024];
+    SSL_CTX       *sctx;
+    SSL           *ssl;
+    int            cfd, n;
+    struct timeval tv;
+
+    cfd = s3_up_accept_wait(lfd, time(NULL) + 5);
+
+    if (cfd == -1) {
+        return;
+    }
+
+    tv.tv_sec = 5;
+    tv.tv_usec = 0;
+
+    (void)setsockopt(cfd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    (void)setsockopt(cfd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+
+    sctx = SSL_CTX_new(TLS_server_method());
+
+    if (sctx == NULL || SSL_CTX_use_certificate(sctx, cert) != 1 ||
+        SSL_CTX_use_PrivateKey(sctx, key) != 1) {
+
+        ERR_clear_error();
+        SSL_CTX_free(sctx);
+        s3_test_close(cfd);
+
+        return;
+    }
+
+    ssl = SSL_new(sctx);
+
+    if (ssl == NULL) {
+        ERR_clear_error();
+        SSL_CTX_free(sctx);
+        s3_test_close(cfd);
+
+        return;
+    }
+
+    SSL_set_fd(ssl, cfd);
+
+    if (SSL_accept(ssl) != 1) {
+
+        /* the refused leg A lands here: the client walked away from
+         * the handshake the anchors did not verify */
+
+        ERR_clear_error();
+        SSL_free(ssl);
+        SSL_CTX_free(sctx);
+        s3_test_close(cfd);
+
+        return;
+    }
+
+    (void)SSL_read(ssl, req, sizeof(req));
+
+    n = snprintf(hdr, sizeof(hdr),
+                 "HTTP/1.1 200 OK\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n", blen);
+
+    (void)SSL_write(ssl, hdr, n);
+    (void)SSL_write(ssl, body, (int)blen);
+    (void)SSL_shutdown(ssl);
+
+    SSL_free(ssl);
+    SSL_CTX_free(sctx);
+    s3_test_close(cfd);
+}
+
+static pid_t
+s3_up_fork_serve(int lfd, X509 *cert, EVP_PKEY *key, const char *body, size_t blen)
+{
+    pid_t pid = fork();
+
+    if (pid == 0) {
+        s3_up_https_serve(lfd, cert, key, body, blen);
+        _exit(0);
+    }
+
+    return pid;
+}
+
+#endif /* !S3_WIN32 */
+
+static int
+test_update_verified(void)
+{
+    char updir[1024], cmd[1100];
+
+    s3_test_tls_log_init();
+
+    snprintf(updir, sizeof(updir), "/tmp/s3tuv%d", (int)getpid());
+    s3_test_dir_make(updir);
+
+    s3_trust_update_set_dir(updir);
+    s3_trust_update_set_min_certs(2);
+    s3_trust_update_set_fetch(NULL);
+
+    /* the scheme refusal rides before any dial: the roots that
+     * anchor every later dial do not ride the plaintext (the port 1
+     * refuses too - the assertion holds both before and after the
+     * fix, the contract is the shape) */
+
+    S3_ASSERT(s3_trust_update_run("http://127.0.0.1:1/bundle.pem", &s3_test_tls_log) != S3_OK);
+
+#if !defined(S3_WIN32)
+
+    {
+        char        bundle[1200], url[128], line[160];
+        u_char      ep_pem[4096], key[4096], cert[4096], body[8192];
+        size_t      ep_len = 0, key_len = 0, cert_len = 0, body_len;
+        const char *landed;
+        FILE       *f;
+        int         lfd, wst = 0;
+        unsigned    port = 0;
+        X509       *tls_cert;
+        EVP_PKEY   *tls_key;
+        BIO        *bio;
+        pid_t       pid;
+
+        lfd = s3_up_tcp_listen(&port);
+        S3_ASSERT(lfd != -1);
+
+        /* the listener rides non-blocking for the whole leg pair:
+         * the accept-wait loop of the serve children and the drain
+         * share the shape */
+
+        S3_ASSERT(s3_nonblocking(lfd) == S3_OK);
+
+        snprintf(url, sizeof(url), "https://127.0.0.1:%u/bundle.pem", port);
+
+        /* the endpoint fixture: the PEM strings of the gen helper
+         * read back into the server objects, the body carries the
+         * same PEM glued twice (the floor of two certificates) */
+
+        S3_ASSERT(s3_test_tls_gen_cert(ep_pem, &ep_len, key, &key_len) == 0);
+
+        body_len = ep_len * 2;
+
+        S3_ASSERT(body_len <= sizeof(body));
+
+        memcpy(body, ep_pem, ep_len);
+        memcpy(body + ep_len, ep_pem, ep_len);
+
+        bio = BIO_new_mem_buf(ep_pem, (int)ep_len);
+        S3_ASSERT(bio != NULL);
+        tls_cert = PEM_read_bio_X509(bio, NULL, NULL, NULL);
+        BIO_free(bio);
+        S3_ASSERT(tls_cert != NULL);
+
+        bio = BIO_new_mem_buf(key, (int)key_len);
+        S3_ASSERT(bio != NULL);
+        tls_key = PEM_read_bio_PrivateKey(bio, NULL, NULL, NULL);
+        BIO_free(bio);
+        S3_ASSERT(tls_key != NULL);
+
+        /* leg A: the bundle of unrelated trust refuses the endpoint
+         * - the pre-fix shape rode the answer in over the
+         * unauthenticated TLS and landed it */
+
+        S3_ASSERT(s3_test_tls_gen_cert(cert, &cert_len, key, &key_len) == 0);
+
+        snprintf(bundle, sizeof(bundle), "%s/unrelated.pem", updir);
+
+        f = fopen(bundle, "wb");
+        S3_ASSERT(f != NULL);
+        fwrite(cert, 1, cert_len, f);
+        (void)fclose(f);
+
+        s3_test_env_set("SSH3_CA_BUNDLE", bundle);
+
+        pid = s3_up_fork_serve(lfd, tls_cert, tls_key, (const char *)body, body_len);
+        S3_ASSERT(pid != -1);
+
+        S3_ASSERT(s3_trust_update_run(url, &s3_test_tls_log) != S3_OK);
+
+        (void)waitpid(pid, &wst, 0);
+        s3_up_drain(lfd);
+
+        snprintf(bundle, sizeof(bundle), "%s/trust-bundle.pem", updir);
+        f = fopen(bundle, "rb");
+        S3_ASSERT(f == NULL); /* the unverified answer did not land */
+
+        /* leg B: the bundle carrying the endpoint anchors it alone
+         * (the PARTIAL_CHAIN semantics of the chase store) - the
+         * same answer now lands */
+
+        snprintf(bundle, sizeof(bundle), "%s/anchored.pem", updir);
+
+        bio = BIO_new_file(bundle, "w");
+        S3_ASSERT(bio != NULL);
+        S3_ASSERT(PEM_write_bio_X509(bio, tls_cert) == 1);
+        BIO_free(bio);
+
+        s3_test_env_set("SSH3_CA_BUNDLE", bundle);
+
+        pid = s3_up_fork_serve(lfd, tls_cert, tls_key, (const char *)body, body_len);
+        S3_ASSERT(pid != -1);
+
+        S3_ASSERT(s3_trust_update_run(url, &s3_test_tls_log) == S3_OK);
+
+        (void)waitpid(pid, &wst, 0);
+        s3_up_drain(lfd);
+
+        landed = s3_trust_bundle_path_get();
+        S3_ASSERT(landed != NULL);
+        S3_ASSERT(strstr(landed, "trust-bundle.pem") != NULL);
+
+        f = fopen(landed, "rb");
+        S3_ASSERT(f != NULL);
+        S3_ASSERT(fgets(line, sizeof(line), f) != NULL);
+        S3_ASSERT(strncmp(line, "-----BEGIN CERTIFICATE-----", 27) == 0);
+        (void)fclose(f);
+
+        X509_free(tls_cert);
+        EVP_PKEY_free(tls_key);
+        s3_test_close(lfd);
+    }
+
+#endif /* !S3_WIN32 */
+
+    s3_test_env_set("SSH3_CA_BUNDLE", "");
+    s3_trust_update_set_min_certs(0);
+    s3_trust_update_set_dir(NULL);
+
+    snprintf(cmd, sizeof(cmd), "rm -rf %s", updir);
+
+    if (system(cmd) != 0) {
+        /* the wipe of the test dir is best effort */
+    }
+
+    return s3_test_failures;
+}
+
 static int
 test_trust_store(void)
 {
@@ -360,6 +699,7 @@ test_trust_store(void)
     test_build_system_union();
     test_bundle_overlay();
     test_update();
+    test_update_verified();
 
     OPENSSL_cleanup();
 

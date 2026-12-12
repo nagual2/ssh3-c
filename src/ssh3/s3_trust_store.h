@@ -88,13 +88,14 @@ s3_int_t s3_trust_system_paths_apply(SSL_CTX *ctx, s3_log_t *log);
 /*
  * the trust update of the wave 14 phase 1c (the scheduler calls the
  * product shape `ssh3 --trust-update` once a day): fetch the bundle
- * body over the neutral fetch infra, validate it (every PEM block
- * a certificate, the count floor), land it atomically
- * (tmp+rename, 0600) into the state dir as trust-bundle.pem and
- * write the manifest (the source url line, the sha256 line) next to
- * it.  S3_OK lands a fresh bundle; any failure leaves the previous
- * copy untouched - the stale bundle is the plain shape of the
- * offline scheduler run
+ * body over the verified chase transport (the client anchors of the
+ * AIA chase store, the pass 6 P6S-08; the plain http scheme
+ * refuses), validate it (every PEM block a certificate, the count
+ * floor), land it atomically (tmp+rename, 0600) into the state dir
+ * as trust-bundle.pem and write the manifest (the source url line,
+ * the sha256 line) next to it.  S3_OK lands a fresh bundle; any
+ * failure leaves the previous copy untouched - the stale bundle is
+ * the plain shape of the offline scheduler run
  */
 
 typedef s3_int_t (*s3_trust_fetch_pt)(const char *url, s3_str_t *out);

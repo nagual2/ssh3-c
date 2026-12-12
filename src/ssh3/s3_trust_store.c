@@ -161,13 +161,36 @@ s3_trust_bundle_file(char *buf, size_t cap)
 static s3_int_t
 s3_trust_update_default_fetch(const char *url, s3_str_t *out)
 {
-    unsigned status = 0;
-    s3_str_t body;
+    unsigned    status = 0;
+    s3_str_t    body;
+    X509_STORE *anchors;
+    s3_int_t    rc;
 
     s3_str_null(&body);
 
-    if (s3_https_fetch_to(url, "GET", NULL, NULL, NULL, S3_TRUST_UPDATE_TIMEOUT_SEC, &status,
-                          &body) != S3_OK) {
+    /* the verified update (the pass 6 P6S-08): the bundle that
+     * anchors every later dial never rides the unverified TLS - the
+     * download goes over the chase transport against the client
+     * anchors (the store of the AIA chase: the embedded roots, the
+     * user bundle, the system paths; the fetched trust never
+     * anchors its own download).  The plain http scheme refuses
+     * before any dial: the floor and the PEM walk are the body
+     * sanity, not the peer identity - on the plaintext they carry
+     * nothing against the substitution */
+
+    if (s3_strncmp(url, "https://", 8) != 0) {
+        return S3_ERROR;
+    }
+
+    if (s3_ssh3_aia_chase_store(&anchors) != S3_OK || anchors == NULL) {
+        return S3_ERROR;
+    }
+
+    rc = s3_https_fetch_chase(url, S3_TRUST_UPDATE_TIMEOUT_SEC, NULL, 0, anchors, &status, &body);
+
+    X509_STORE_free(anchors);
+
+    if (rc != S3_OK) {
         return S3_ERROR;
     }
 

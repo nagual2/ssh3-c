@@ -702,7 +702,7 @@ s3_ssh3_aia_chase_init(s3_ssh3_aia_chase_t *ch, X509_STORE *anchors, const char 
  * chase TLS
  */
 
-static s3_int_t
+s3_int_t
 s3_ssh3_aia_chase_store(X509_STORE **store_out)
 {
     X509_STORE *store;

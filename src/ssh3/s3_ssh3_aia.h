@@ -89,6 +89,17 @@ s3_int_t s3_ssh3_aia_trust_bootstrap(SSL_CTX *ctx, s3_log_t *log);
 s3_int_t s3_ssh3_aia_bundle_path(char *buf, size_t cap);
 
 /*
+ * the anchor store of the chase TLS (the default transports of the
+ * AIA chase and the trust update share it): the embedded roots, the
+ * user bundle, the system paths, the PARTIAL_CHAIN semantics of the
+ * client.  The fetched trust never enters the store - the downloaded
+ * material never anchors its own download.  S3_OK fills *store_out
+ * (the caller X509_STORE_free()s it), S3_ERROR on the build failure
+ */
+
+s3_int_t s3_ssh3_aia_chase_store(X509_STORE **store_out);
+
+/*
  * the client state directory (~/.ssh3, the win profile shape on the
  * windows leg): the shared base of the bundle paths and the caches
  */
