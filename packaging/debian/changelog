@@ -1,3 +1,13 @@
+ssh3-c (0.5.24-1) unstable; urgency=medium
+
+  * New upstream release 0.5.24: the trust update of ssh3-cert rides
+    the verified chase transport against the client anchors (the
+    pass-6 P6S-08: the bundle download no longer dials the
+    SSL_VERIFY_NONE loopback branch, the fetched trust never anchors
+    its own download); the plain http scheme refuses before any dial;
+    the client anchors of the chase store ride the trust update and
+    the AIA chase alike (one trust semantics, no duplication)
+
 ssh3-c (0.5.23-1) unstable; urgency=medium
 
   * New upstream release 0.5.23: the pass-5 security audit of PR #15
