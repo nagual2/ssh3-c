@@ -236,6 +236,20 @@ test_ssh3_utmp(void)
     S3_ASSERT(s3_ssh3_utmp_logout("pts/99", 99) == S3_DECLINED);
     S3_ASSERT(s3_utmp_count(s_wtmp_path) == n);
 
+    /* the host sanity: the control bytes of the un-terminated os
+     * text buffers never reach the record - the string ends at the
+     * first byte outside the printable range */
+
+    S3_ASSERT(s3_ssh3_utmp_login("max", "pts/8", 4243, "192.0.2.9:999\x02junk") == S3_OK);
+
+    hit = s3_utmp_find(USER_PROCESS, s_utmp_path, "pts/8", &u);
+    S3_ASSERT(hit != NULL);
+
+    if (hit != NULL) {
+        S3_ASSERT(strncmp(u.ut_host, "192.0.2.9:999", 13) == 0);
+        S3_ASSERT(u.ut_host[13] == '\0');
+    }
+
     /* the sweep: the dead neighbour flips, the live one stays */
 
     dead = s3_utmp_dead_pid();
