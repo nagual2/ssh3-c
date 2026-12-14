@@ -173,7 +173,7 @@ s3_utmp_seed(const char *path, const char *line, int pid)
 int
 test_ssh3_utmp(void)
 {
-    struct utmpx u;
+    struct utmpx  u;
     struct utmpx *hit;
     pid_t         dead, live;
     int           n;

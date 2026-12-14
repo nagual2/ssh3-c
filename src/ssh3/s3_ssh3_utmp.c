@@ -14,7 +14,7 @@
  * leg without touching the session itself
  */
 
-#define _XOPEN_SOURCE 700
+#define _XOPEN_SOURCE   700
 #define _DEFAULT_SOURCE 1
 
 #include <s3_core.h>
@@ -173,9 +173,9 @@ s3_ssh3_utmp_login(const char *user, const char *tty_name, int pid, const char *
 s3_int_t
 s3_ssh3_utmp_logout(const char *tty_line, int pid)
 {
-    struct utmpx  probe;
-    struct utmpx  dead;
-    struct utmpx *found;
+    struct utmpx   probe;
+    struct utmpx   dead;
+    struct utmpx  *found;
     struct timeval tv;
     char           line[sizeof(probe.ut_line)];
     const char    *db, *wt;
@@ -245,13 +245,13 @@ s3_ssh3_utmp_logout(const char *tty_line, int pid)
 s3_int_t
 s3_ssh3_utmp_sweep(void)
 {
-    struct utmpx  probe;
-    struct utmpx  dead;
-    struct utmpx *u;
-    char          lines[64][32];
+    struct utmpx   probe;
+    struct utmpx   dead;
+    struct utmpx  *u;
+    char           lines[64][32];
     struct timeval tv;
     const char    *db, *wt;
-    int           n = 0, i, cleaned = 0;
+    int            n = 0, i, cleaned = 0;
 
     db = s3_utmp_db_path();
     wt = s3_utmp_wt_path();
@@ -272,8 +272,7 @@ s3_ssh3_utmp_sweep(void)
 
     while (n < 64 && (u = getutxent()) != NULL) {
 
-        if (u->ut_type != USER_PROCESS || u->ut_pid <= 0 ||
-            strncmp(u->ut_line, "pts/", 4) != 0) {
+        if (u->ut_type != USER_PROCESS || u->ut_pid <= 0 || strncmp(u->ut_line, "pts/", 4) != 0) {
             continue;
         }
 

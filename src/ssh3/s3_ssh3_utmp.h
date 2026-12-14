@@ -28,8 +28,7 @@
  * when the write itself failed
  */
 
-s3_int_t s3_ssh3_utmp_login(const char *user, const char *tty_name, int pid,
-                            const char *host);
+s3_int_t s3_ssh3_utmp_login(const char *user, const char *tty_name, int pid, const char *host);
 
 /*
  * the DEAD_PROCESS rewrite of the line slot (the lookup rides the
