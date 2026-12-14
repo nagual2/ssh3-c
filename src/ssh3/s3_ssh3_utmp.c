@@ -176,8 +176,11 @@ s3_ssh3_utmp_logout(const char *tty_line, int pid)
     struct utmpx  probe;
     struct utmpx  dead;
     struct utmpx *found;
-    char          line[sizeof(probe.ut_line)];
-    const char   *db, *wt;
+    struct timeval tv;
+    char           line[sizeof(probe.ut_line)];
+    const char    *db, *wt;
+
+    (void)pid;
 
     if (tty_line == NULL || *tty_line == '\0') {
         return S3_DECLINED;
@@ -210,10 +213,22 @@ s3_ssh3_utmp_logout(const char *tty_line, int pid)
         return S3_DECLINED;
     }
 
-    /* the slot flips with the identity zeroed, the line and the pid
-     * of the original record stay (the readers of last(1) expect it) */
+    /* the found record flips in place (the byte copy keeps the id and
+     * the line exactly as stored - the pututxline seek matches the
+     * slot), the identity zeroes, the clock moves to now */
 
-    s3_utmp_fill(&dead, DEAD_PROCESS, line, found->ut_pid > 0 ? found->ut_pid : pid, NULL, NULL);
+    dead = *found;
+
+    dead.ut_type = DEAD_PROCESS;
+
+    s3_memzero(dead.ut_user, sizeof(dead.ut_user));
+    s3_memzero(dead.ut_host, sizeof(dead.ut_host));
+    s3_memzero(dead.ut_addr_v6, sizeof(dead.ut_addr_v6));
+
+    (void)gettimeofday(&tv, NULL);
+
+    dead.ut_tv.tv_sec = tv.tv_sec;
+    dead.ut_tv.tv_usec = tv.tv_usec;
 
     if (pututxline(&dead) == NULL) {
         endutxent();
@@ -234,8 +249,8 @@ s3_ssh3_utmp_sweep(void)
     struct utmpx  dead;
     struct utmpx *u;
     char          lines[64][32];
-    pid_t         pids[64];
-    const char   *db, *wt;
+    struct timeval tv;
+    const char    *db, *wt;
     int           n = 0, i, cleaned = 0;
 
     db = s3_utmp_db_path();
@@ -267,7 +282,6 @@ s3_ssh3_utmp_sweep(void)
         }
 
         snprintf(lines[n], sizeof(lines[n]), "%s", u->ut_line);
-        pids[n] = u->ut_pid;
         n++;
     }
 
@@ -293,7 +307,23 @@ s3_ssh3_utmp_sweep(void)
             continue;
         }
 
-        s3_utmp_fill(&dead, DEAD_PROCESS, lines[i], pids[i], NULL, NULL);
+        /* the found record flips in place: the byte copy keeps the id
+         * and the line exactly as stored, the pututxline seek matches
+         * the slot of a foreign writer too (the odd id of a foreign
+         * seed rewrites instead of appending) */
+
+        dead = *u;
+
+        dead.ut_type = DEAD_PROCESS;
+
+        s3_memzero(dead.ut_user, sizeof(dead.ut_user));
+        s3_memzero(dead.ut_host, sizeof(dead.ut_host));
+        s3_memzero(dead.ut_addr_v6, sizeof(dead.ut_addr_v6));
+
+        (void)gettimeofday(&tv, NULL);
+
+        dead.ut_tv.tv_sec = tv.tv_sec;
+        dead.ut_tv.tv_usec = tv.tv_usec;
 
         if (pututxline(&dead) != NULL) {
             cleaned++;
