@@ -25,6 +25,8 @@
 #include <s3_ssh3_utmp.h>
 #include "s3_test.h"
 
+#if defined(__GLIBC__)
+
 static char s_utmp_path[256];
 static char s_wtmp_path[256];
 
@@ -169,6 +171,8 @@ s3_utmp_seed(const char *path, const char *line, int pid)
     (void)pututxline(&u);
     endutxent();
 }
+
+#endif /* the glibc runner of the helpers above */
 
 int
 test_ssh3_utmp(void)
