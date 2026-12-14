@@ -1406,6 +1406,16 @@ typedef struct {
 
     char user[128];
 
+    /*
+     * the CONNECT username as presented (the url user / the JWT sub):
+     * the raw claim without the passwd resolution - the session
+     * accounting (the backlogged item 16) records the login name the
+     * way sshd records the name of the auth request, the run-as gate
+     * keeps its resolved shape in `user`
+     */
+
+    char acct[128];
+
     /* the verdict of the CONNECT (200 = the conversation is
      * authenticated, the reverse forward may bind); 0 rides the
      * not-decided shape of the client-cert skip guard (the init
@@ -1596,6 +1606,7 @@ struct s3_srv_h3_channel_s {
      * the same shape the static verdict buffers ride)
      */
     char sess_user[128];
+    char acct[128];      /* the CONNECT username as presented (the utmp leg) */
     char sess_token[33]; /* the client session token of the connect */
     s3_ssh3_session_park_t *attach; /* the parked session to bind on the pty-req */
 
@@ -2329,6 +2340,12 @@ s3_srv_h3_basic_verdict(s3_srv_preauth_t *pa)
         return 401;
     }
 
+    /* the raw claim rides the preauth slot for the session accounting
+     * (the backlogged item 16), the run-as gate keeps its copy in
+     * user */
+
+    snprintf(pa->acct, sizeof(pa->acct), "%.*s", (int)user.len, (const char *)user.data);
+
     s3_srv_report("INTEROP-AUTH-OK user=%.*s\n", (int)user.len, (const char *)user.data);
 
     return 200;
@@ -2577,6 +2594,12 @@ s3_srv_h3_jwt_verdict(s3_srv_preauth_t *pa)
                 (const char *)user.data);
         return 401;
     }
+
+    /* the raw claim rides the preauth slot for the session accounting
+     * (the backlogged item 16), the run-as gate keeps its copy in
+     * user */
+
+    snprintf(pa->acct, sizeof(pa->acct), "%.*s", (int)user.len, (const char *)user.data);
 
     s3_srv_report("INTEROP-AUTH-OK user=%.*s\n", (int)user.len, (const char *)user.data);
 
@@ -3333,6 +3356,10 @@ s3_srv_channel_user_snapshot(s3_srv_h3_channel_t *ch)
     if (pa != NULL && pa->user[0] != '\0') {
         snprintf(ch->sess_user, sizeof(ch->sess_user), "%s", pa->user);
     }
+
+    if (pa != NULL) {
+        snprintf(ch->acct, sizeof(ch->acct), "%s", pa->acct);
+    }
 }
 
 static s3_srv_h3_channel_t *
@@ -3531,21 +3558,27 @@ s3_srv_session_start(s3_srv_h3_channel_t *ch)
 
     /*
      * the session accounting identity (the backlogged item 16): the
-     * authenticated name + the peer address ride the copies, the
-     * USER_PROCESS record lands on the pty spawn
+     * CONNECT name as presented (the run-as resolved name wins when
+     * the setuid mode rides) + the peer address go into the copies,
+     * the USER_PROCESS record lands on the pty spawn
      */
 
-    if (ch->sess_user[0] != '\0') {
+    {
 
-        u_char peer[S3_SOCKADDR_STRLEN];
+        const char *acct = ch->acct[0] != '\0' ? ch->acct : ch->sess_user;
 
-        peer[0] = '\0';
+        if (acct[0] != '\0') {
 
-        if (ch->sc != NULL && ch->sc->sockaddr != NULL) {
-            (void)s3_sock_ntop(ch->sc->sockaddr, ch->sc->socklen, peer, sizeof(peer), 1);
+            u_char peer[S3_SOCKADDR_STRLEN];
+
+            peer[0] = '\0';
+
+            if (ch->sc != NULL && ch->sc->sockaddr != NULL) {
+                (void)s3_sock_ntop(ch->sc->sockaddr, ch->sc->socklen, peer, sizeof(peer), 1);
+            }
+
+            s3_ssh3_session_srv_utmp_identity(ch->sess, acct, (const char *)peer);
         }
-
-        s3_ssh3_session_srv_utmp_identity(ch->sess, ch->sess_user, (const char *)peer);
     }
 
     /*
