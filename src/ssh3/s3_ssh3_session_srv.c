@@ -773,6 +773,7 @@ s3_ssh3_session_srv_pty_req(s3_ssh3_session_srv_t *s, const s3_str_t *term, uint
 {
     struct winsize ws;
     int            master, slave;
+    const char    *named;
 
     /*
      * the reference keeps TERM for the child environment (the Go
