@@ -1,3 +1,14 @@
+ssh3-c (0.5.26-1) unstable; urgency=medium
+
+  * New upstream release 0.5.26: the utmp/wtmp session accounting
+    rides (the backlogged item 16): the pty sessions surface in
+    w(1)/who(1)/last(1) the way sshd surfaces them - the USER_PROCESS
+    record lands on the pty spawn, the DEAD_PROCESS rewrite rides the
+    channel teardown and the parking-lot kill, the startup sweep
+    flips the dead-pid tails of a crashed predecessor; the CONNECT
+    name rides the new acct snapshot without the passwd resolution;
+    the non-glibc legs (musl) keep the decline stub
+
 ssh3-c (0.5.25-1) unstable; urgency=medium
 
   * New upstream release 0.5.25: the HTTPS fetch of the windows
