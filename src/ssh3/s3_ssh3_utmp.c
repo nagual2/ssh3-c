@@ -3,44 +3,317 @@
  */
 
 /*
- * the utmp/wtmp session accounting (the backlogged item 16) - the
- * red-leg stub: every verdict declines, the paths hook is a no-op,
- * the green wave replaces the bodies with the utmpx surface
+ * the utmp/wtmp session accounting (the backlogged item 16): the
+ * glibc utmpx surface over the redirected paths - the login writes
+ * the USER_PROCESS record the way agetty/sshd do (the bare line
+ * without the /dev/ prefix, the slot id from the line tail, the pid
+ * of the child), the logout rewrites the slot to the DEAD_PROCESS,
+ * the startup sweep flips the records whose pid no longer exists
+ * (the crash tails).  the W_OK probe rides every call - a read-only
+ * utmp (the unprivileged run outside the utmp group) declines the
+ * leg without touching the session itself
  */
+
+#define _XOPEN_SOURCE 700
+#define _DEFAULT_SOURCE 1
 
 #include <s3_core.h>
 
 #include <s3_ssh3_utmp.h>
 
+#include <errno.h>
+#include <signal.h>
+#include <stdio.h>
+#include <string.h>
+
+#include <sys/time.h>
+#include <unistd.h>
+#include <utmp.h>
+#include <utmpx.h>
+
+/* the database paths: the explicit override wins over the env hooks,
+ * the env hooks win over the system defaults */
+
+static char s3_utmp_db_file[1024];
+static char s3_utmp_wt_file[1024];
+
+static const char *
+s3_utmp_db_path(void)
+{
+    const char *env;
+
+    if (s3_utmp_db_file[0] != '\0') {
+        return s3_utmp_db_file;
+    }
+
+    env = getenv("S3_UTMP_PATH");
+
+    snprintf(s3_utmp_db_file, sizeof(s3_utmp_db_file), "%s", env != NULL ? env : "/var/run/utmp");
+
+    return s3_utmp_db_file;
+}
+
+static const char *
+s3_utmp_wt_path(void)
+{
+    const char *env;
+
+    if (s3_utmp_wt_file[0] != '\0') {
+        return s3_utmp_wt_file;
+    }
+
+    env = getenv("S3_WTMP_PATH");
+
+    snprintf(s3_utmp_wt_file, sizeof(s3_utmp_wt_file), "%s", env != NULL ? env : "/var/log/wtmp");
+
+    return s3_utmp_wt_file;
+}
+
+/* the bare line: the /dev/ prefix drops ("pts/N" for the slot) */
+
+static void
+s3_utmp_line_of(const char *tty, char *line, size_t size)
+{
+    if (strncmp(tty, "/dev/", 5) == 0) {
+        tty += 5;
+    }
+
+    snprintf(line, size, "%s", tty);
+}
+
+/* the slot id: the line tail of four (agetty/sshd convention) */
+
+static void
+s3_utmp_id_of(const char *line, char *id)
+{
+    size_t len = strlen(line);
+
+    memset(id, 0, 5);
+
+    if (len >= 4) {
+        memcpy(id, line + len - 4, 4);
+
+    } else if (len > 0) {
+        memcpy(id, line, len);
+    }
+}
+
+/* the record: the identity fields zeroed first, the clock last */
+
+static void
+s3_utmp_fill(struct utmpx *u, int type, const char *line, int pid, const char *user,
+             const char *host)
+{
+    struct timeval tv;
+    char           id[5];
+
+    memset(u, 0, sizeof(*u));
+
+    s3_utmp_id_of(line, id);
+    memcpy(u->ut_id, id, sizeof(u->ut_id));
+
+    snprintf(u->ut_line, sizeof(u->ut_line), "%s", line);
+
+    u->ut_type = type;
+    u->ut_pid = pid;
+
+    if (user != NULL) {
+        snprintf(u->ut_user, sizeof(u->ut_user), "%s", user);
+    }
+
+    if (host != NULL) {
+        snprintf(u->ut_host, sizeof(u->ut_host), "%s", host);
+    }
+
+    (void)gettimeofday(&tv, NULL);
+
+    u->ut_tv.tv_sec = tv.tv_sec;
+    u->ut_tv.tv_usec = tv.tv_usec;
+}
+
 s3_int_t
 s3_ssh3_utmp_login(const char *user, const char *tty_name, int pid, const char *host)
 {
-    (void)user;
-    (void)tty_name;
-    (void)pid;
-    (void)host;
+    struct utmpx u;
+    char         line[sizeof(u.ut_line)];
+    const char  *db, *wt;
 
-    return S3_DECLINED;
+    if (user == NULL || *user == '\0' || tty_name == NULL || *tty_name == '\0' || pid <= 0) {
+        return S3_DECLINED;
+    }
+
+    db = s3_utmp_db_path();
+    wt = s3_utmp_wt_path();
+
+    if (access(db, W_OK) != 0 || access(wt, W_OK) != 0) {
+        return S3_DECLINED;
+    }
+
+    s3_utmp_line_of(tty_name, line, sizeof(line));
+    s3_utmp_fill(&u, USER_PROCESS, line, pid, user, host != NULL ? host : "");
+
+    if (utmpxname(db) != 0) {
+        return S3_ERROR;
+    }
+
+    setutxent();
+
+    if (pututxline(&u) == NULL) {
+        endutxent();
+        return S3_ERROR;
+    }
+
+    endutxent();
+
+    updwtmpx(wt, &u);
+
+    return S3_OK;
 }
 
 s3_int_t
 s3_ssh3_utmp_logout(const char *tty_line, int pid)
 {
-    (void)tty_line;
-    (void)pid;
+    struct utmpx  probe;
+    struct utmpx  dead;
+    struct utmpx *found;
+    char          line[sizeof(probe.ut_line)];
+    const char   *db, *wt;
 
-    return S3_DECLINED;
+    if (tty_line == NULL || *tty_line == '\0') {
+        return S3_DECLINED;
+    }
+
+    db = s3_utmp_db_path();
+    wt = s3_utmp_wt_path();
+
+    if (access(db, W_OK) != 0 || access(wt, W_OK) != 0) {
+        return S3_DECLINED;
+    }
+
+    s3_utmp_line_of(tty_line, line, sizeof(line));
+
+    memset(&probe, 0, sizeof(probe));
+
+    probe.ut_type = USER_PROCESS;
+    snprintf(probe.ut_line, sizeof(probe.ut_line), "%s", line);
+
+    if (utmpxname(db) != 0) {
+        return S3_ERROR;
+    }
+
+    setutxent();
+
+    found = getutxline(&probe);
+
+    if (found == NULL) {
+        endutxent();
+        return S3_DECLINED;
+    }
+
+    /* the slot flips with the identity zeroed, the line and the pid
+     * of the original record stay (the readers of last(1) expect it) */
+
+    s3_utmp_fill(&dead, DEAD_PROCESS, line, found->ut_pid > 0 ? found->ut_pid : pid, NULL, NULL);
+
+    if (pututxline(&dead) == NULL) {
+        endutxent();
+        return S3_ERROR;
+    }
+
+    endutxent();
+
+    updwtmpx(wt, &dead);
+
+    return S3_OK;
 }
 
 s3_int_t
 s3_ssh3_utmp_sweep(void)
 {
-    return S3_DECLINED;
+    struct utmpx  probe;
+    struct utmpx  dead;
+    struct utmpx *u;
+    char          lines[64][32];
+    pid_t         pids[64];
+    const char   *db, *wt;
+    int           n = 0, i, cleaned = 0;
+
+    db = s3_utmp_db_path();
+    wt = s3_utmp_wt_path();
+
+    if (access(db, W_OK) != 0 || access(wt, W_OK) != 0) {
+        return S3_DECLINED;
+    }
+
+    /* the first pass collects the dead pids, the second rewrites the
+     * slots one by one - the pututxline seek never mixes with the
+     * getutxent iteration */
+
+    if (utmpxname(db) != 0) {
+        return S3_ERROR;
+    }
+
+    setutxent();
+
+    while (n < 64 && (u = getutxent()) != NULL) {
+
+        if (u->ut_type != USER_PROCESS || u->ut_pid <= 0 ||
+            strncmp(u->ut_line, "pts/", 4) != 0) {
+            continue;
+        }
+
+        if (kill((pid_t)u->ut_pid, 0) == 0 || errno != ESRCH) {
+            continue;
+        }
+
+        snprintf(lines[n], sizeof(lines[n]), "%s", u->ut_line);
+        pids[n] = u->ut_pid;
+        n++;
+    }
+
+    endutxent();
+
+    for (i = 0; i < n; i++) {
+
+        memset(&probe, 0, sizeof(probe));
+
+        probe.ut_type = USER_PROCESS;
+        snprintf(probe.ut_line, sizeof(probe.ut_line), "%s", lines[i]);
+
+        if (utmpxname(db) != 0) {
+            return cleaned > 0 ? cleaned : S3_ERROR;
+        }
+
+        setutxent();
+
+        u = getutxline(&probe);
+
+        if (u == NULL) {
+            endutxent();
+            continue;
+        }
+
+        s3_utmp_fill(&dead, DEAD_PROCESS, lines[i], pids[i], NULL, NULL);
+
+        if (pututxline(&dead) != NULL) {
+            cleaned++;
+            updwtmpx(wt, &dead);
+        }
+
+        endutxent();
+    }
+
+    return cleaned;
 }
 
 void
 s3_ssh3_utmp_paths(const char *utmp, const char *wtmp)
 {
-    (void)utmp;
-    (void)wtmp;
+    if (utmp != NULL) {
+        snprintf(s3_utmp_db_file, sizeof(s3_utmp_db_file), "%s", utmp);
+    }
+
+    if (wtmp != NULL) {
+        snprintf(s3_utmp_wt_file, sizeof(s3_utmp_wt_file), "%s", wtmp);
+    }
 }
