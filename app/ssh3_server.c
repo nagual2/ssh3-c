@@ -74,6 +74,7 @@
 #include <s3_quic_connection.h>
 #include <s3_quic_output.h>
 #include <s3_quic_streams.h>
+#include <s3_sock_ntop.h>
 #include <s3_ssh3_agent.h>
 #include <s3_ssh3_auth_jwt.h>
 #include <s3_ssh3_auth_srv.h>
@@ -90,6 +91,7 @@
 #include <s3_ssh3_reverse.h>
 #include <s3_ssh3_session_srv.h>
 #include <s3_ssh3_session_park.h>
+#include <s3_ssh3_utmp.h>
 #include <s3_ssh3_sftp_jail.h>
 #include <s3_ssh3_sftp_srv.h>
 #include <s3_ssh3_version.h>
@@ -3528,6 +3530,25 @@ s3_srv_session_start(s3_srv_h3_channel_t *ch)
     }
 
     /*
+     * the session accounting identity (the backlogged item 16): the
+     * authenticated name + the peer address ride the copies, the
+     * USER_PROCESS record lands on the pty spawn
+     */
+
+    if (ch->sess_user[0] != '\0') {
+
+        u_char peer[S3_SOCKADDR_STRLEN];
+
+        peer[0] = '\0';
+
+        if (ch->sc != NULL && ch->sc->sockaddr != NULL) {
+            (void)s3_sock_ntop(ch->sc->sockaddr, ch->sc->socklen, peer, sizeof(peer), 1);
+        }
+
+        s3_ssh3_session_srv_utmp_identity(ch->sess, ch->sess_user, (const char *)peer);
+    }
+
+    /*
      * the agent path of the forward-agent marker rides the child env
      * (the reference setupEnv), the spawn is still ahead
      */
@@ -3664,6 +3685,11 @@ s3_srv_session_teardown(s3_srv_h3_channel_t *ch)
             return;
         }
     }
+
+    /* the slot ends with the session (the parked leg returned above,
+     * the entry survives the park) */
+
+    s3_ssh3_session_srv_utmp_end(s);
 
     if (s->pid > 0) {
         (void)kill((pid_t)s->pid, SIGKILL);
@@ -8302,6 +8328,22 @@ main(int argc, char **argv)
     }
 
     s3_ssh3_session_park_setup(s3_srv_parked_max, s3_srv_park_seconds);
+
+    /*
+     * the session accounting of the backlogged item 16: the dead-pid
+     * tails of a crashed predecessor flip before the serving starts
+     */
+
+    rc = s3_ssh3_utmp_sweep();
+
+    if (rc == S3_DECLINED) {
+        s3_log_error(S3_LOG_WARN, &s3_srv_log, 0,
+                     "utmp not writable, the session accounting stays off");
+
+    } else if (rc > 0) {
+        s3_log_error(S3_LOG_INFO, &s3_srv_log, 0, "utmp sweep cleaned %i stale session records",
+                     (int)rc);
+    }
 
     /*
      * the DoS guard knobs of the reference (server_auth/dos_guard.go):

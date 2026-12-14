@@ -33,6 +33,7 @@
 #include <s3_core.h>
 
 #include <s3_ssh3_session_srv.h>
+#include <s3_ssh3_utmp.h>
 
 #include <errno.h>
 #include <fcntl.h>
@@ -748,6 +749,20 @@ s3_ssh3_session_spawn(s3_ssh3_session_srv_t *s, char *const argv[])
     s->pid = (int)pid;
     s->open = 1;
 
+    /* the session accounting (the backlogged item 16): the record
+     * lands only on the tty legs, the exec pipes keep the sshd
+     * semantics (no tty - no slot); a failed leg declines the entry,
+     * the session itself rides on */
+
+    if (s->pty && s->utmp_line[0] != '\0' && s->utmp_user[0] != '\0') {
+
+        s->utmp_pid = (int)pid;
+
+        if (s3_ssh3_utmp_login(s->utmp_user, s->utmp_line, s->utmp_pid, s->utmp_host) == S3_OK) {
+            s->utmp = 1;
+        }
+    }
+
     return S3_OK;
 }
 
@@ -826,6 +841,16 @@ s3_ssh3_session_srv_pty_req(s3_ssh3_session_srv_t *s, const s3_str_t *term, uint
     if (ioctl(master, TIOCSWINSZ, &ws) != 0) {
         (void)close(master);
         return S3_ERROR;
+    }
+
+    /* the slot line for the session accounting (the backlogged item
+     * 16): the ptsname form rides the /dev/ strip inside the utmp
+     * leg, the cache here answers before the spawn */
+
+    named = ptsname(master);
+
+    if (named != NULL) {
+        snprintf(s->utmp_line, sizeof(s->utmp_line), "%s", named);
     }
 
     s->pty_master = master;
@@ -1614,4 +1639,42 @@ s3_ssh3_session_srv_reap(s3_ssh3_session_srv_t *s, uint64_t *exit_status, s3_str
     }
 
     return S3_OK;
+}
+
+/*
+ * the session accounting identity (the backlogged item 16): the
+ * authenticated name and the peer address ride the copies before the
+ * spawn, the login fires from the spawn tail of the pty legs
+ */
+
+void
+s3_ssh3_session_srv_utmp_identity(s3_ssh3_session_srv_t *s, const char *user, const char *host)
+{
+    if (s == NULL || user == NULL) {
+        return;
+    }
+
+    snprintf(s->utmp_user, sizeof(s->utmp_user), "%s", user);
+
+    if (host != NULL) {
+        snprintf(s->utmp_host, sizeof(s->utmp_host), "%s", host);
+    }
+}
+
+/*
+ * the DEAD_PROCESS end of the slot: idempotent, the channel
+ * teardown and the parking lot kill both ride it, the second call
+ * is a no-op
+ */
+
+void
+s3_ssh3_session_srv_utmp_end(s3_ssh3_session_srv_t *s)
+{
+    if (s == NULL || !s->utmp) {
+        return;
+    }
+
+    s->utmp = 0;
+
+    (void)s3_ssh3_utmp_logout(s->utmp_line, s->utmp_pid);
 }

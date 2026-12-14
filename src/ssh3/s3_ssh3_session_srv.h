@@ -79,6 +79,18 @@ struct s3_ssh3_session_srv_s {
     uid_t run_as_uid;
     gid_t run_as_gid;
 
+    /*
+     * the utmp/wtmp session accounting (the backlogged item 16): the
+     * identity rides the setter before the spawn, the USER_PROCESS
+     * record lands on the pty spawn, the end fires once from the
+     * teardown paths (the channel teardown and the parking lot kill)
+     */
+    char     utmp_line[32]; /* the ptsname form, empty when no pty */
+    char     utmp_user[65];
+    char     utmp_host[80];
+    int      utmp_pid;
+    unsigned utmp : 1; /* a live USER_PROCESS record exists */
+
     unsigned pty : 1;
     unsigned open : 1; /* LARVAL : OPEN */
     unsigned exited : 1;
@@ -99,6 +111,23 @@ struct s3_ssh3_session_srv_s {
     u_char                 *drain;
     unsigned                verdict_sent : 1;
 };
+
+/*
+ * the session accounting identity (the backlogged item 16): the
+ * authenticated name and the peer address ride the copies before the
+ * spawn, the login fires from the spawn tail of the pty legs
+ */
+
+void s3_ssh3_session_srv_utmp_identity(s3_ssh3_session_srv_t *s, const char *user,
+                                       const char *host);
+
+/*
+ * the DEAD_PROCESS end of the slot: idempotent, the channel
+ * teardown and the parking lot kill both ride it, the second call
+ * is a no-op
+ */
+
+void s3_ssh3_session_srv_utmp_end(s3_ssh3_session_srv_t *s);
 
 /*
  * prepares an empty LARVAL session; fds start at
