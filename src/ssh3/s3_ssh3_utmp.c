@@ -278,7 +278,7 @@ s3_ssh3_utmp_sweep(void)
         memset(&probe, 0, sizeof(probe));
 
         probe.ut_type = USER_PROCESS;
-        snprintf(probe.ut_line, sizeof(probe.ut_line), "%s", lines[i]);
+        memcpy(probe.ut_line, lines[i], sizeof(probe.ut_line));
 
         if (utmpxname(db) != 0) {
             return cleaned > 0 ? cleaned : S3_ERROR;
