@@ -126,7 +126,24 @@ s3_utmp_fill(struct utmpx *u, int type, const char *line, int pid, const char *u
     }
 
     if (host != NULL) {
-        snprintf(u->ut_host, sizeof(u->ut_host), "%s", host);
+
+        /* the host arrives from the un-terminated text buffers of the
+         * os layer: only the printable bytes ride into the record,
+         * the first control byte ends the string - the stack garbage
+         * behind the text never reaches utmp */
+
+        size_t i = 0;
+
+        for (; host[i] != '\0' && i < sizeof(u->ut_host) - 1; i++) {
+
+            if ((unsigned char)host[i] < 0x20 || (unsigned char)host[i] > 0x7e) {
+                break;
+            }
+
+            u->ut_host[i] = host[i];
+        }
+
+        u->ut_host[i] = '\0';
     }
 
     (void)gettimeofday(&tv, NULL);

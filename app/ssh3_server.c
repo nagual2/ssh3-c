@@ -3566,16 +3566,22 @@ s3_srv_session_start(s3_srv_h3_channel_t *ch)
     {
 
         const char *acct = ch->acct[0] != '\0' ? ch->acct : ch->sess_user;
+        size_t      peer_len = 0;
 
         if (acct[0] != '\0') {
 
             u_char peer[S3_SOCKADDR_STRLEN];
 
-            peer[0] = '\0';
+            /* the os text helpers do not terminate (nginx style): the
+             * length rides the return value, the record layer takes
+             * the string only up to the explicit zero */
 
             if (ch->sc != NULL && ch->sc->sockaddr != NULL) {
-                (void)s3_sock_ntop(ch->sc->sockaddr, ch->sc->socklen, peer, sizeof(peer), 1);
+                peer_len = s3_sock_ntop(ch->sc->sockaddr, ch->sc->socklen, peer,
+                                        sizeof(peer), 1);
             }
+
+            peer[peer_len < sizeof(peer) ? peer_len : sizeof(peer) - 1] = '\0';
 
             s3_ssh3_session_srv_utmp_identity(ch->sess, acct, (const char *)peer);
         }
