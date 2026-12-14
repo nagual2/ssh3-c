@@ -173,6 +173,17 @@ s3_utmp_seed(const char *path, const char *line, int pid)
 int
 test_ssh3_utmp(void)
 {
+#if !defined(__GLIBC__)
+
+    /* the musl legs keep no utmp database: the stub declines, the
+     * lifecycle legs ride the glibc runner */
+
+    printf("SKIP (non-glibc)\n");
+
+    return 0;
+
+#else
+
     struct utmpx  u;
     struct utmpx *hit;
     pid_t         dead, live;
@@ -245,6 +256,8 @@ test_ssh3_utmp(void)
     s3_utmp_drop_paths();
 
     return s3_test_failures;
+
+#endif /* the glibc runner */
 }
 
 S3_TEST_MAIN(test_ssh3_utmp)

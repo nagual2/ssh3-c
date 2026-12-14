@@ -11,7 +11,9 @@
  * the startup sweep flips the records whose pid no longer exists
  * (the crash tails).  the W_OK probe rides every call - a read-only
  * utmp (the unprivileged run outside the utmp group) declines the
- * leg without touching the session itself
+ * leg without touching the session itself.  the non-glibc legs
+ * (musl: alpine, openwrt) keep no utmp database - the module
+ * compiles to the honest decline stub there
  */
 
 #define _XOPEN_SOURCE   700
@@ -20,6 +22,8 @@
 #include <s3_core.h>
 
 #include <s3_ssh3_utmp.h>
+
+#if defined(__GLIBC__)
 
 #include <errno.h>
 #include <signal.h>
@@ -346,3 +350,40 @@ s3_ssh3_utmp_paths(const char *utmp, const char *wtmp)
         snprintf(s3_utmp_wt_file, sizeof(s3_utmp_wt_file), "%s", wtmp);
     }
 }
+
+#else /* the non-glibc legs: the honest decline stub */
+
+s3_int_t
+s3_ssh3_utmp_login(const char *user, const char *tty_name, int pid, const char *host)
+{
+    (void)user;
+    (void)tty_name;
+    (void)pid;
+    (void)host;
+
+    return S3_DECLINED;
+}
+
+s3_int_t
+s3_ssh3_utmp_logout(const char *tty_line, int pid)
+{
+    (void)tty_line;
+    (void)pid;
+
+    return S3_DECLINED;
+}
+
+s3_int_t
+s3_ssh3_utmp_sweep(void)
+{
+    return S3_DECLINED;
+}
+
+void
+s3_ssh3_utmp_paths(const char *utmp, const char *wtmp)
+{
+    (void)utmp;
+    (void)wtmp;
+}
+
+#endif
