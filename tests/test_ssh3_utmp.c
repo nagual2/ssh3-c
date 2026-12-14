@@ -184,7 +184,11 @@ test_ssh3_utmp(void)
 
     printf("SKIP (non-glibc)\n");
 
-    return 0;
+    /* the counter rides the return: the static of the test header
+     * stays referenced on the musl runner too (the unused-variable
+     * tripwire of -Werror) */
+
+    return s3_test_failures;
 
 #else
 
