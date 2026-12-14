@@ -1,3 +1,13 @@
+ssh3-c (0.5.27-1) unstable; urgency=medium
+
+  * New upstream release 0.5.27: the utmp host record takes the
+    printable bytes only - s3_sock_ntop does not terminate (nginx
+    style, the length rides the return) and the acct host went into
+    the utmp/wtmp records with the stack tail behind the text (the
+    \x02 byte of the live stand); the app terminates by the length,
+    the module ends the string at the first control byte; the
+    regression leg rides the units
+
 ssh3-c (0.5.26-1) unstable; urgency=medium
 
   * New upstream release 0.5.26: the utmp/wtmp session accounting
