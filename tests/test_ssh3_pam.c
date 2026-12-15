@@ -81,15 +81,13 @@ test_ssh3_pam(void)
 
     h = NULL;
 
-    /* the empty service rides the built-in default (the ssh3d of the
-     * packages - absent on the unit runner: the same empty-stack
-     * shape) */
+    /* the empty service name: the arg validation declines (the pam
+     * service name is the contract of the call, the default rides
+     * the session_srv wrapper) */
 
     S3_ASSERT(s3_ssh3_pam_session_start(pool, "", "max", "192.0.2.9", "pts/5", &h, err,
-                                        sizeof(err)) == S3_OK);
-    S3_ASSERT(h != NULL);
-
-    s3_ssh3_pam_session_end(h);
+                                        sizeof(err)) == S3_DECLINED);
+    S3_ASSERT(h == NULL);
 
 #else
 
