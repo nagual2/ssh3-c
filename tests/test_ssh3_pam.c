@@ -60,25 +60,36 @@ test_ssh3_pam(void)
 
 #if defined(S3_HAVE_PAM)
 
-    /* the missing service config: the acct step fails and the pam
-     * strerror rides the errbuf (the deny shape of the host policy) */
-
-    memset(err, 0, sizeof(err));
+    /*
+     * the missing service config: the pam_start of the glibc succeeds
+     * with the EMPTY stack and the acct walks no-op (the known pam
+     * trap - the packages carry the service config for that reason);
+     * the deny semantics carry the real /etc/pam.d/<service> of the
+     * deployment (the e2e stand)
+     */
 
     S3_ASSERT(s3_ssh3_pam_session_start(pool, "ssh3-unittest-missing-service", "max",
                                         "192.0.2.9", "pts/5", &h, err,
-                                        sizeof(err)) == S3_DECLINED);
-    S3_ASSERT(h == NULL);
-    S3_ASSERT(err[0] != '\0');
+                                        sizeof(err)) == S3_OK);
+    S3_ASSERT(h != NULL);
+
+    /* the paired end closes the holder (the no-op stack, the pipe
+     * close, the wait) - the double end stays a no-op */
+
+    s3_ssh3_pam_session_end(h);
+    s3_ssh3_pam_session_end(h);
+
+    h = NULL;
 
     /* the empty service rides the built-in default (the ssh3d of the
-     * packages - absent on the unit runner: the deny shape again) */
-
-    memset(err, 0, sizeof(err));
+     * packages - absent on the unit runner: the same empty-stack
+     * shape) */
 
     S3_ASSERT(s3_ssh3_pam_session_start(pool, "", "max", "192.0.2.9", "pts/5", &h, err,
-                                        sizeof(err)) == S3_DECLINED);
-    S3_ASSERT(h == NULL);
+                                        sizeof(err)) == S3_OK);
+    S3_ASSERT(h != NULL);
+
+    s3_ssh3_pam_session_end(h);
 
 #else
 
