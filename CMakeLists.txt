@@ -376,11 +376,6 @@ if(S3_PAM_LIBRARY AND NOT S3_WITH_PAM STREQUAL "OFF")
     unset(CMAKE_REQUIRED_LIBRARIES)
 endif()
 
-if(S3_HAVE_PAM)
-    target_link_libraries(s3core PUBLIC ${S3_PAM_LIBRARY})
-    target_compile_definitions(s3core PUBLIC S3_HAVE_PAM=1)
-endif()
-
 set(S3_CORE_SOURCES
     src/core/s3_string.c
     src/core/s3_palloc.c
@@ -477,6 +472,16 @@ if(S3_HAVE_CRYPT_R)
     endif()
 
     target_compile_definitions(s3core PUBLIC S3_HAVE_CRYPT_R=1)
+
+endif()
+
+# the PAM link of the session registration (the check above): the
+# switch reaches the pam module (the holder), the app and the tests
+
+if(S3_HAVE_PAM)
+
+    target_link_libraries(s3core PUBLIC ${S3_PAM_LIBRARY})
+    target_compile_definitions(s3core PUBLIC S3_HAVE_PAM=1)
 
 endif()
 
