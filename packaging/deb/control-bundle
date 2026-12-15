@@ -4,7 +4,7 @@ Architecture: @ARCH@
 Maintainer: ssh3-c maintainers <maintainers@example.com>
 Section: net
 Priority: optional
-Depends: libc6, zlib1g, libzstd1, adduser, ssh3c-libssl3
+Depends: libc6, libpam0g, zlib1g, libzstd1, adduser, ssh3c-libssl3
 Conflicts: ssh3-go-client, ssh3-go-server, @CONFLICT@
 Replaces: ssh3-go-client, ssh3-go-server
 Description: SSH3 server - SSH over QUIC/HTTP3 transport

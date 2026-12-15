@@ -12,6 +12,7 @@ Build-Depends:
  ninja-build,
  gcc (>= 4:12),
  libssl-dev (>= 3.5),
+ libpam0g-dev,
  zlib1g-dev,
  libzstd-dev,
  liblz4-dev,
@@ -47,6 +48,7 @@ Depends:
  ${misc:Depends},
  ${shlibs:Depends},
  libssl3t64 (>= 3.5),
+ libpam0g,
  adduser,
  ssh3-client (= ${binary:Version})
 Conflicts: ssh3-go-server

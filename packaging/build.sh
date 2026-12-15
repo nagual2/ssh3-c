@@ -299,11 +299,23 @@ ensure_client() {
         || die "the client binary reports '$cver', the daemon '$VERSION' - the two halves must be the same release"
 }
 
+# the pam linkage gate of the deb channels (the item 17 wave): the
+# packages ship /etc/pam.d/ssh3d, a stub binary next to it is the
+# silent breakage the live deployment caught (the CI without
+# libpam0g-dev built the stub, the host policy gates never ran and
+# every pty session died on the empty pam decline).  the holder string
+# exists in the pam build only
+ensure_pam() {
+    grep -a -q "pam holder died" "$BIN" \
+        || die "the server binary carries no pam support (apt-get install libpam0g-dev, rebuild) - the deb channel ships /etc/pam.d/ssh3d"
+}
+
 build_deb() {
     log "building the bundled deb package (ssh3-server-bundle)"
     local stage="$STAGE_ROOT/deb/pkg"
     local debver
     debver="${VERSION}-1"
+    ensure_pam
     fetch_bundle
     mkdir -p "$stage/DEBIAN" "$stage/usr/sbin" "$stage/usr/share/doc/ssh3-server"
     mkdir -p "$stage/usr/lib/systemd/system"
@@ -345,6 +357,7 @@ build_deb_server_sys() {
     local stage="$STAGE_ROOT/deb/pkg-sys"
     local debver
     debver="${VERSION}-1"
+    ensure_pam
     mkdir -p "$stage/DEBIAN" "$stage/usr/sbin" "$stage/usr/share/doc/ssh3-server"
     mkdir -p "$stage/usr/lib/systemd/system"
     chmod 0755 "$STAGE_ROOT/deb" "$stage" "$stage/usr" "$stage/DEBIAN"
