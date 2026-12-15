@@ -75,12 +75,13 @@ s3_ssh3_pam_holder(int service_pipe, int cmd_pipe, const char *service, const ch
     int             rc, n;
     char            byte;
 
-    rc = pam_start(service != NULL ? service : S3_SSH3_PAM_DEFAULT_SERVICE, user, &conv,
-                   &pamh);
+    rc = pam_start(service != NULL ? service : S3_SSH3_PAM_DEFAULT_SERVICE, user, &conv, &pamh);
 
     if (rc != PAM_SUCCESS) {
         n = snprintf(err, sizeof(err), "1pam_start: %s", pam_strerror(NULL, rc));
-        if (write(service_pipe, err, (size_t)n) < 0) { _exit(1); }
+        if (write(service_pipe, err, (size_t)n) < 0) {
+            _exit(1);
+        }
         _exit(1);
     }
 
@@ -91,7 +92,9 @@ s3_ssh3_pam_holder(int service_pipe, int cmd_pipe, const char *service, const ch
 
     if (rc != PAM_SUCCESS) {
         n = snprintf(err, sizeof(err), "1acct: %s", pam_strerror(pamh, rc));
-        if (write(service_pipe, err, (size_t)n) < 0) { _exit(1); }
+        if (write(service_pipe, err, (size_t)n) < 0) {
+            _exit(1);
+        }
         pam_end(pamh, rc);
         _exit(1);
     }
@@ -100,12 +103,16 @@ s3_ssh3_pam_holder(int service_pipe, int cmd_pipe, const char *service, const ch
 
     if (rc != PAM_SUCCESS) {
         n = snprintf(err, sizeof(err), "1open: %s", pam_strerror(pamh, rc));
-        if (write(service_pipe, err, (size_t)n) < 0) { _exit(1); }
+        if (write(service_pipe, err, (size_t)n) < 0) {
+            _exit(1);
+        }
         pam_end(pamh, rc);
         _exit(1);
     }
 
-    if (write(service_pipe, "0", 1) < 0) { _exit(1); }
+    if (write(service_pipe, "0", 1) < 0) {
+        _exit(1);
+    }
 
     /* the session lifetime: the command pipe close (the parent end
      * call or the daemon death) runs the close here */
@@ -120,9 +127,8 @@ s3_ssh3_pam_holder(int service_pipe, int cmd_pipe, const char *service, const ch
 }
 
 s3_int_t
-s3_ssh3_pam_session_start(s3_pool_t *pool, const char *service, const char *user,
-                          const char *host, const char *tty, s3_ssh3_pam_session_t **out,
-                          char *errbuf, size_t errsz)
+s3_ssh3_pam_session_start(s3_pool_t *pool, const char *service, const char *user, const char *host,
+                          const char *tty, s3_ssh3_pam_session_t **out, char *errbuf, size_t errsz)
 {
     s3_ssh3_pam_session_t *pam;
     int                    to_child[2], from_child[2];
@@ -138,8 +144,8 @@ s3_ssh3_pam_session_start(s3_pool_t *pool, const char *service, const char *user
         errbuf[0] = '\0';
     }
 
-    if (pool == NULL || service == NULL || *service == '\0' || user == NULL ||
-        *user == '\0' || out == NULL) {
+    if (pool == NULL || service == NULL || *service == '\0' || user == NULL || *user == '\0' ||
+        out == NULL) {
         return S3_DECLINED;
     }
 
@@ -275,9 +281,8 @@ s3_ssh3_pam_session_end(s3_ssh3_pam_session_t *session)
 #include <s3_ssh3_pam.h>
 
 s3_int_t
-s3_ssh3_pam_session_start(s3_pool_t *pool, const char *service, const char *user,
-                          const char *host, const char *tty, s3_ssh3_pam_session_t **out,
-                          char *errbuf, size_t errsz)
+s3_ssh3_pam_session_start(s3_pool_t *pool, const char *service, const char *user, const char *host,
+                          const char *tty, s3_ssh3_pam_session_t **out, char *errbuf, size_t errsz)
 {
     (void)pool;
     (void)service;
