@@ -189,16 +189,13 @@ static unsigned    s3_srv_password_enabled = 1;
 
 /*
  * the PAM session registration (the item 17): the default rides the
- * build (the on with the libpam link, the sshd UsePAM yes canon of
- * the Debian carriers), SSH3_USE_PAM=0 and the --use-pam off
- * override; the build without the pam headers keeps it off - the
- * explicit on refuses the start
+ * upstream sshd canon (UsePAM no) - the Debian carriers turn it on
+ * in the shipped config; the deployment turns it on explicitly
+ * (SSH3_USE_PAM=1 / --use-pam) once the host stack is vetted.  the
+ * build without the pam headers keeps it off - the explicit on
+ * refuses the start
  */
-#if defined(S3_HAVE_PAM)
-static unsigned s3_srv_use_pam = 1;
-#else
 static unsigned s3_srv_use_pam;
-#endif
 
 /*
  * the client certificates of the server (the phase 3, PLAN.md 14):

@@ -24,6 +24,8 @@
 #include <s3_ssh3_pam.h>
 
 #include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
 #include <signal.h>
 #include <stdio.h>
 #include <string.h>
@@ -34,6 +36,7 @@
 #include <security/_pam_types.h>
 
 #define S3_SSH3_PAM_END_GRACE_MS 2000
+#define S3_SSH3_PAM_VERDICT_MS   10000
 
 struct s3_ssh3_pam_session_s {
     pid_t pid; /* the holder child, the session scope leader */
@@ -202,9 +205,22 @@ s3_ssh3_pam_session_start(s3_pool_t *pool, const char *service, const char *user
     pam->cmd = to_child[1];
 
     /* the verdict line: "0" ok / "1" + the pam_strerror of the step
-     * that denied (the support line of the host policy) */
+     * that denied (the support line of the host policy).  the read
+     * never blocks the daemon: the poll carries the verdict timeout -
+     * a hanging pam module (the networked acct backends) turns into
+     * the per-session decline, never the daemon freeze */
 
-    n = read(from_child[0], buf, sizeof(buf) - 1);
+    (void)fcntl(from_child[0], F_SETFL, O_NONBLOCK);
+
+    {
+        struct pollfd pf = {.fd = from_child[0], .events = POLLIN, .revents = 0};
+
+        n = 0;
+
+        if (poll(&pf, 1, S3_SSH3_PAM_VERDICT_MS) > 0 && (pf.revents & POLLIN)) {
+            n = read(from_child[0], buf, sizeof(buf) - 1);
+        }
+    }
 
     if (n <= 0) {
         (void)close(from_child[0]);
