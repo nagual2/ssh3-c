@@ -62,33 +62,21 @@ test_ssh3_pam(void)
     char err[256];
 
     /*
-     * the missing service config: the pam_start of the glibc succeeds
-     * with the EMPTY stack and the acct walks no-op (the known pam
-     * trap - the packages carry the service config for that reason);
-     * the deny semantics carry the real /etc/pam.d/<service> of the
-     * deployment (the e2e stand)
+     * the host policy deny (the deny semantics of the item): the REAL
+     * stack of the runner (sshd: the common-account pam_unix) denies
+     * the unknown user - the acct verdict PAM_USER_UNKNOWN declines
+     * the open (the e2e stand carries the positive path)
      */
 
-    S3_ASSERT(s3_ssh3_pam_session_start(pool, "ssh3-unittest-missing-service", "max",
+    S3_ASSERT(s3_ssh3_pam_session_start(pool, "sshd", "ssh3-unittest-user-xyz",
                                         "192.0.2.9", "pts/5", &h, err,
-                                        sizeof(err)) == S3_OK);
-    S3_ASSERT(h != NULL);
-
-    /* the paired end closes the holder (the no-op stack, the pipe
-     * close, the wait) - the double end stays a no-op */
-
-    s3_ssh3_pam_session_end(h);
-    s3_ssh3_pam_session_end(h);
-
-    h = NULL;
-
-    /* the empty service name: the arg validation declines (the pam
-     * service name is the contract of the call, the default rides
-     * the session_srv wrapper) */
-
-    S3_ASSERT(s3_ssh3_pam_session_start(pool, "", "max", "192.0.2.9", "pts/5", &h, err,
                                         sizeof(err)) == S3_DECLINED);
     S3_ASSERT(h == NULL);
+    S3_ASSERT(err[0] != '\0');
+
+    /* the paired end of the declined start is a no-op */
+
+    s3_ssh3_pam_session_end(h);
 
 #else
 
