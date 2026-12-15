@@ -91,6 +91,7 @@
 #include <s3_ssh3_reverse.h>
 #include <s3_ssh3_session_srv.h>
 #include <s3_ssh3_session_park.h>
+#include <s3_ssh3_pam.h>
 #include <s3_ssh3_utmp.h>
 #include <s3_ssh3_sftp_jail.h>
 #include <s3_ssh3_sftp_srv.h>
@@ -185,6 +186,19 @@ static unsigned s3_srv_proto_mode;
  */
 static const char *s3_srv_passfile;
 static unsigned    s3_srv_password_enabled = 1;
+
+/*
+ * the PAM session registration (the item 17): the default rides the
+ * build (the on with the libpam link, the sshd UsePAM yes canon of
+ * the Debian carriers), SSH3_USE_PAM=0 and the --use-pam off
+ * override; the build without the pam headers keeps it off - the
+ * explicit on refuses the start
+ */
+#if defined(S3_HAVE_PAM)
+static unsigned s3_srv_use_pam = 1;
+#else
+static unsigned s3_srv_use_pam;
+#endif
 
 /*
  * the client certificates of the server (the phase 3, PLAN.md 14):
@@ -3729,6 +3743,10 @@ s3_srv_session_teardown(s3_srv_h3_channel_t *ch)
      * the entry survives the park) */
 
     s3_ssh3_session_srv_utmp_end(s);
+
+    /* the pam session ends with the holder pool (the item 17) */
+
+    s3_ssh3_session_srv_pam_end(s);
 
     if (s->pid > 0) {
         (void)kill((pid_t)s->pid, SIGKILL);
@@ -7360,6 +7378,19 @@ s3_srv_h3_channel_read(s3_event_t *ev)
                         break;
                     }
 
+                    /* the host policy denial (the acct, the nologin,
+                     * the faillock, the GPO of the central
+                     * directory) refuses the session AFTER our own
+                     * authentication passed - the sshd UsePAM canon */
+
+                    if (s3_srv_use_pam &&
+                        s3_ssh3_session_srv_pam_begin(ch->sess) != S3_OK) {
+                        fprintf(stderr, "ssh3-server: pam session denied%s%s\n",
+                                ch->sess->pam_err[0] != '\0' ? ": " : "",
+                                ch->sess->pam_err);
+                        break;
+                    }
+
                     ch->sess_intent = 1;
 
                     s3_srv_report("INTEROP-SESSION-PTY\n");
@@ -8366,6 +8397,14 @@ main(int argc, char **argv)
         }
     }
 
+    /* the PAM build gate (the item 17): the explicit on without the
+     * pam headers is the start refusal (the sshd UsePAM canon) */
+
+    if (s3_srv_use_pam && !s3_ssh3_pam_available()) {
+        fprintf(stderr, "ssh3-server: --use-pam requires the build with the pam headers\n");
+        return 1;
+    }
+
     s3_ssh3_session_park_setup(s3_srv_parked_max, s3_srv_park_seconds);
 
     /*
@@ -8662,6 +8701,25 @@ main(int argc, char **argv)
 
                 } else if (s3_srv_parse_bool(argv[n + 1], &v) == S3_OK) {
                     s3_srv_password_enabled = v;
+                    value = argv[n + 1];
+                }
+
+            } else if (strcmp(argv[n], "--use-pam") == 0) {
+
+                /*
+                 * the PAM session registration (the item 17), the
+                 * mirror of the --enable-password-login shape
+                 */
+
+                unsigned v;
+
+                if (n + 1 >= argc || argv[n + 1][0] == '-') {
+
+                    s3_srv_use_pam = 1;
+                    drop = 1;
+
+                } else if (s3_srv_parse_bool(argv[n + 1], &v) == S3_OK) {
+                    s3_srv_use_pam = v;
                     value = argv[n + 1];
                 }
 

@@ -91,6 +91,13 @@ struct s3_ssh3_session_srv_s {
     int      utmp_pid;
     unsigned utmp : 1; /* a live USER_PROCESS record exists */
 
+    /*
+     * the PAM session registration (the backlogged item 17): the
+     * holder rides the pointer, the err text rides for the deny log
+     */
+    void *pam_session;
+    char  pam_err[256];
+
     unsigned pty : 1;
     unsigned open : 1; /* LARVAL : OPEN */
     unsigned exited : 1;
@@ -128,6 +135,22 @@ void s3_ssh3_session_srv_utmp_identity(s3_ssh3_session_srv_t *s, const char *use
  */
 
 void s3_ssh3_session_srv_utmp_end(s3_ssh3_session_srv_t *s);
+
+/*
+ * the PAM session registration (the backlogged item 17): the acct +
+ * the session open ride the host stack at the pty spawn (the exec
+ * legs keep no pam session), the denial refuses the session - the
+ * sshd canon; the tty rides the cached slot line
+ */
+
+s3_int_t s3_ssh3_session_srv_pam_begin(s3_ssh3_session_srv_t *s);
+
+/*
+ * the pam session end of the holder: idempotent, the channel
+ * teardown and the parking lot kill both ride it
+ */
+
+void s3_ssh3_session_srv_pam_end(s3_ssh3_session_srv_t *s);
 
 /*
  * prepares an empty LARVAL session; fds start at

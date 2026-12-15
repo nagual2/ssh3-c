@@ -33,6 +33,7 @@
 #include <s3_core.h>
 
 #include <s3_ssh3_session_srv.h>
+#include <s3_ssh3_pam.h>
 #include <s3_ssh3_utmp.h>
 
 #include <errno.h>
@@ -1678,4 +1679,56 @@ s3_ssh3_session_srv_utmp_end(s3_ssh3_session_srv_t *s)
     s->utmp = 0;
 
     (void)s3_ssh3_utmp_logout(s->utmp_line, s->utmp_pid);
+}
+
+/*
+ * the PAM session registration (the backlogged item 17): the host
+ * policy (the acct) + the logind session ride the holder child of
+ * the pam module - the tty is the cached slot line, the identity
+ * rides the copies the utmp leg took
+ */
+
+s3_int_t
+s3_ssh3_session_srv_pam_begin(s3_ssh3_session_srv_t *s)
+{
+    char  tty[64];
+    size_t i;
+
+    if (s == NULL || !s->pty || s->utmp_line[0] == '\0' || s->utmp_user[0] == '\0' ||
+        s->pam_session != NULL) {
+        return S3_DECLINED;
+    }
+
+    for (i = 0; i + 1 < sizeof(tty) && s->utmp_line[i] != '\0'; i++) {
+        tty[i] = s->utmp_line[i];
+    }
+
+    tty[i] = '\0';
+
+    if (strncmp(tty, "/dev/", 5) == 0) {
+        memmove(tty, tty + 5, strlen(tty + 5) + 1);
+    }
+
+    return s3_ssh3_pam_session_start(s->pool, S3_SSH3_PAM_DEFAULT_SERVICE, s->utmp_user,
+                                     s->utmp_host, tty,
+                                     (s3_ssh3_pam_session_t **)&s->pam_session,
+                                     s->pam_err, sizeof(s->pam_err));
+}
+
+/*
+ * the pam session end of the holder: idempotent, the channel
+ * teardown and the parking lot kill both ride it, the second call
+ * is a no-op
+ */
+
+void
+s3_ssh3_session_srv_pam_end(s3_ssh3_session_srv_t *s)
+{
+    if (s == NULL || s->pam_session == NULL) {
+        return;
+    }
+
+    s3_ssh3_pam_session_end(s->pam_session);
+
+    s->pam_session = NULL;
 }

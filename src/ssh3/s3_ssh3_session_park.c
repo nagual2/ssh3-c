@@ -125,6 +125,10 @@ s3_park_kill_locked(s3_ssh3_session_park_t *p)
 
         s3_ssh3_session_srv_utmp_end(s);
 
+        /* the pam session ends with the holder pool (the item 17) */
+
+        s3_ssh3_session_srv_pam_end(s);
+
         if (s->pid > 0) {
             (void)kill((pid_t)s->pid, SIGKILL);
             (void)waitpid((pid_t)s->pid, NULL, 0);

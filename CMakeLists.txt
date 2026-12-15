@@ -350,6 +350,37 @@ check_c_source_compiles(
 
 unset(CMAKE_REQUIRED_LIBRARIES)
 
+# the PAM session registration (PLAN.md 8.17): the acct + the open
+# session steps ride the host libpam (the logind visibility of the
+# w/who tools on the systemd hosts), a host without the pam headers
+# keeps the module in the decline stub - the build option carries the
+# forced off (the S3_WITH_PAM=OFF)
+find_library(S3_PAM_LIBRARY NAMES pam)
+mark_as_advanced(S3_PAM_LIBRARY)
+
+option(S3_WITH_PAM "link the host libpam for the PAM session registration" ON)
+
+if(S3_PAM_LIBRARY AND NOT S3_WITH_PAM STREQUAL "OFF")
+    set(CMAKE_REQUIRED_LIBRARIES ${S3_PAM_LIBRARY})
+
+    check_c_source_compiles(
+        "
+        #include <security/pam_appl.h>
+        int main(void) {
+            pam_handle_t *pamh = 0;
+            return pam_start (\"x\", \"u\", 0, &pamh) == 0;
+        }
+        "
+        S3_HAVE_PAM)
+
+    unset(CMAKE_REQUIRED_LIBRARIES)
+endif()
+
+if(S3_HAVE_PAM)
+    target_link_libraries(s3core PUBLIC ${S3_PAM_LIBRARY})
+    target_compile_definitions(s3core PUBLIC S3_HAVE_PAM=1)
+endif()
+
 set(S3_CORE_SOURCES
     src/core/s3_string.c
     src/core/s3_palloc.c
@@ -399,6 +430,7 @@ set(S3_CORE_SOURCES
     src/ssh3/s3_ssh3_session_srv.c
     src/ssh3/s3_ssh3_session_park.c
     src/ssh3/s3_ssh3_utmp.c
+    src/ssh3/s3_ssh3_pam.c
     src/ssh3/s3_ssh3_auth_srv.c
     src/ssh3/s3_ssh3_dos_guard.c
     src/ssh3/s3_ssh3_oidc.c
@@ -628,6 +660,7 @@ set(S3_TESTS
     test_ssh3_session_srv
     test_session_park
     test_ssh3_utmp
+    test_ssh3_pam
     test_ssh3_auth_srv
     test_ssh3_dos_guard
     test_ssh3_oidc
