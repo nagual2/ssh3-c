@@ -439,8 +439,9 @@ s3_test_session_pty_master_above_stdio(void)
  * the allowed corpus is exactly the list the server quotes today (the
  * TERM of the pty-req, USER/LOGNAME/HOME/SHELL of the run-as
  * identity, SSH_AUTH_SOCK of the agent forwarding, LANG of the envp
- * fallback); LC_* rides the wholesale inherited environ (the trusted
- * side), the quoting gate never carries it
+ * fallback, the XDG_* set of the pam session env); LC_* rides the
+ * wholesale inherited environ (the trusted side), the quoting gate
+ * never carries it
  */
 
 static int
@@ -450,15 +451,26 @@ s3_test_session_env_admit(void)
         "LD_PRELOAD", "LD_LIBRARY_PATH", "LD_AUDIT",   "LD_HINTS",   "BASH_ENV",
         "ENV",        "PYTHONSTARTUP",   "PYTHONPATH", "PYTHONHOME", "PERL5OPT",
         "PERL5LIB",   "GLIBC_TUNABLES",  "GCONV_PATH", "LOCPATH",    "MALLOC_PERTURB_",
-        "IFS",        "CD_PATH",         "ENV4",       "TERMX",
+        "IFS",        "CD_PATH",         "ENV4",       "TERMX",      "XDG_SESSION_IDX",
     };
     static const struct {
         const char *name;
         const char *value;
     } allowed[] = {
-        {"TERM", "xterm-256color"}, {"USER", "s3user"},   {"LOGNAME", "s3user"},
-        {"HOME", "/home/s3user"},   {"SHELL", "/bin/sh"}, {"SSH_AUTH_SOCK", "/tmp/agent.socket"},
+        {"TERM", "xterm-256color"},
+        {"USER", "s3user"},
+        {"LOGNAME", "s3user"},
+        {"HOME", "/home/s3user"},
+        {"SHELL", "/bin/sh"},
+        {"SSH_AUTH_SOCK", "/tmp/agent.socket"},
         {"LANG", "C.UTF-8"},
+        {"XDG_SESSION_ID", "c42"},
+        {"XDG_SESSION_TYPE", "tty"},
+        {"XDG_SESSION_CLASS", "user"},
+        {"XDG_SESSION_DESKTOP", "ssh3d"},
+        {"XDG_SEAT", "seat0"},
+        {"XDG_VTNR", "7"},
+        {"XDG_RUNTIME_DIR", "/run/user/1000"},
     };
     char   big[66]; /* 65 x's, one past the pty-req TERM bound */
     size_t i;

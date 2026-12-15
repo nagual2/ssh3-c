@@ -1446,17 +1446,17 @@ typedef struct {
      * an RS256 OIDC id_token rides ~1.2 KB), the 256-byte capture of the
      * Basic wave truncated it and the verdict failed on the tail
      */
-    u_char auth[4096];
-    size_t auth_len;
-    u_char token[33];
-    size_t token_len;
+    u_char                  auth[4096];
+    size_t                  auth_len;
+    u_char                  token[33];
+    size_t                  token_len;
     s3_ssh3_session_park_t *attach; /* the lot lookup of the respond */
-    u_char ua[128];
-    size_t ua_len;
-    u_char authority[256];
-    size_t authority_len;
-    u_char scheme[16];
-    size_t scheme_len;
+    u_char                  ua[128];
+    size_t                  ua_len;
+    u_char                  authority[256];
+    size_t                  authority_len;
+    u_char                  scheme[16];
+    size_t                  scheme_len;
 
     /*
      * the connection carried a CONNECT verdict of 200: the datagram
@@ -1616,10 +1616,10 @@ struct s3_srv_h3_channel_s {
      * identity (the request streams are serialized by the harness,
      * the same shape the static verdict buffers ride)
      */
-    char sess_user[128];
-    char acct[128];      /* the CONNECT username as presented (the utmp leg) */
-    char sess_token[33]; /* the client session token of the connect */
-    s3_ssh3_session_park_t *attach; /* the parked session to bind on the pty-req */
+    char                    sess_user[128];
+    char                    acct[128];      /* the CONNECT username as presented (the utmp leg) */
+    char                    sess_token[33]; /* the client session token of the connect */
+    s3_ssh3_session_park_t *attach;         /* the parked session to bind on the pty-req */
 
     /*
      * the forward side (direct-tcp / direct-udp): fwd_fd is the
@@ -2988,11 +2988,11 @@ s3_srv_h3_respond(s3_srv_preauth_t *pa, s3_connection_t *pc)
         if (getenv("S3_PARK_DIAG") != NULL) {
             fprintf(stderr, "PARK-DIAG token=%s user=%s attach=%p count=%u\n",
                     pa->token_len ? (const char *)pa->token : "-",
-                    pa->user[0] != '\0' ? pa->user : "-",
-                    (void *)pa->attach, s3_ssh3_session_park_count());
+                    pa->user[0] != '\0' ? pa->user : "-", (void *)pa->attach,
+                    s3_ssh3_session_park_count());
             fflush(stderr);
         }
-    
+
     } else {
         s3_srv_report("INTEROP-H3-REJECT code=%u\n", code);
     }
@@ -3585,11 +3585,12 @@ s3_srv_session_start(s3_srv_h3_channel_t *ch)
 
             /* the os text helpers do not terminate (nginx style): the
              * length rides the return value, the record layer takes
-             * the string only up to the explicit zero */
+             * the string only up to the explicit zero; the host rides
+             * without the port (the w(1)/sshd ut_host convention, the
+             * QUIC ephemeral port carried no information) */
 
             if (ch->sc != NULL && ch->sc->sockaddr != NULL) {
-                peer_len = s3_sock_ntop(ch->sc->sockaddr, ch->sc->socklen, peer,
-                                        sizeof(peer), 1);
+                peer_len = s3_sock_ntop(ch->sc->sockaddr, ch->sc->socklen, peer, sizeof(peer), 0);
             }
 
             peer[peer_len < sizeof(peer) ? peer_len : sizeof(peer) - 1] = '\0';
@@ -3623,11 +3624,11 @@ static s3_int_t
 s3_srv_session_reattach(s3_srv_h3_channel_t *ch, uint64_t width, uint64_t height,
                         uint64_t pixel_width, uint64_t pixel_height)
 {
-    s3_pool_t              *pool = NULL;
-    s3_ssh3_session_srv_t  *sess = NULL;
-    s3_uint_t               alg = 0;
-    u_char                 *replay;
-    size_t                  n;
+    s3_pool_t             *pool = NULL;
+    s3_ssh3_session_srv_t *sess = NULL;
+    s3_uint_t              alg = 0;
+    u_char                *replay;
+    size_t                 n;
 
     s3_ssh3_session_park_t *rec = ch->attach;
 
@@ -3692,9 +3693,9 @@ s3_srv_session_reattach(s3_srv_h3_channel_t *ch, uint64_t width, uint64_t height
     return S3_OK;
 }
 
-static unsigned s3_srv_park_seconds = 300;
+static unsigned    s3_srv_park_seconds = 300;
 static const char *s3_srv_pump_caller = "?";
-static unsigned s3_srv_parked_max = 16;
+static unsigned    s3_srv_parked_max = 16;
 
 static void
 s3_srv_session_teardown(s3_srv_h3_channel_t *ch)
@@ -3716,17 +3717,17 @@ s3_srv_session_teardown(s3_srv_h3_channel_t *ch)
      * the channel teardown below sees NULLs and only closes */
 
     if (getenv("S3_PARK_DIAG") != NULL) {
-        fprintf(stderr, "PARK-DIAG teardown pid=%d token=%s user=%s attach=%p\n",
-                s->pid, ch->sess_token[0] != '\0' ? ch->sess_token : "-", ch->sess_user,
+        fprintf(stderr, "PARK-DIAG teardown pid=%d token=%s user=%s attach=%p\n", s->pid,
+                ch->sess_token[0] != '\0' ? ch->sess_token : "-", ch->sess_user,
                 (void *)ch->attach);
         fflush(stderr);
     }
 
     if (s->pid > 0 && !s->exited && ch->attach == NULL && ch->sess_token[0] != '\0') {
 
-        s3_ssh3_session_park_t *rec = s3_ssh3_session_park_add(
-            ch->sess_pool, &s3_srv_log, ch->sess_pool, s, ch->sess_user, ch->sess_token,
-            ch->agent_path, ch->compress_alg, time(NULL));
+        s3_ssh3_session_park_t *rec =
+            s3_ssh3_session_park_add(ch->sess_pool, &s3_srv_log, ch->sess_pool, s, ch->sess_user,
+                                     ch->sess_token, ch->agent_path, ch->compress_alg, time(NULL));
 
         if (rec != NULL) {
             s3_srv_report("INTEROP-SESSION-PARK pid=%d\n", s->pid);
@@ -3880,7 +3881,7 @@ s3_srv_session_flush(s3_srv_h3_channel_t *ch)
         ssize_t m = s3_quic_stream_send(ch->sc, ch->sess_out, ch->sess_out_len);
 
         if (getenv("S3_PARK_DIAG") != NULL) {
-            char dump[97];
+            char   dump[97];
             size_t di, dn = ch->sess_out_len < 32 ? ch->sess_out_len : 32;
 
             for (di = 0; di < dn; di++) {
@@ -3888,8 +3889,7 @@ s3_srv_session_flush(s3_srv_h3_channel_t *ch)
             }
             dump[dn * 3] = '\0';
 
-            fprintf(stderr, "PARK-DIAG send m=%zd left=%zu head=%s\n", m, ch->sess_out_len,
-                    dump);
+            fprintf(stderr, "PARK-DIAG send m=%zd left=%zu head=%s\n", m, ch->sess_out_len, dump);
             fflush(stderr);
         }
 
@@ -3981,8 +3981,7 @@ s3_srv_session_out_sink(void *ctx, const u_char *data, size_t len)
     rc = s3_srv_h3_channel_echo(ch, data, len);
 
     if (getenv("S3_PARK_DIAG") != NULL) {
-        fprintf(stderr, "PARK-DIAG out-sink len=%zu rc=%ld sc=%p\n", len, (long)rc,
-                (void *)ch->sc);
+        fprintf(stderr, "PARK-DIAG out-sink len=%zu rc=%ld sc=%p\n", len, (long)rc, (void *)ch->sc);
         fflush(stderr);
     }
 
@@ -7378,14 +7377,19 @@ s3_srv_h3_channel_read(s3_event_t *ev)
                     /* the host policy denial (the acct, the nologin,
                      * the faillock, the GPO of the central
                      * directory) refuses the session AFTER our own
-                     * authentication passed - the sshd UsePAM canon */
+                     * authentication passed - the sshd UsePAM canon;
+                     * the refusal is the channel cancel: the follow-up
+                     * shell/exec of the peer must not spawn on the
+                     * half-open session (the break kept the channel
+                     * alive and the exec leg spawned anyway - the stub
+                     * build rode exactly that hole) */
 
-                    if (s3_srv_use_pam &&
-                        s3_ssh3_session_srv_pam_begin(ch->sess) != S3_OK) {
+                    if (s3_srv_use_pam && s3_ssh3_session_srv_pam_begin(ch->sess) != S3_OK) {
                         fprintf(stderr, "ssh3-server: pam session denied%s%s\n",
-                                ch->sess->pam_err[0] != '\0' ? ": " : "",
-                                ch->sess->pam_err);
-                        break;
+                                ch->sess->pam_err[0] != '\0' ? ": " : "", ch->sess->pam_err);
+
+                        s3_srv_h3_channel_cancel(ch, "pam session denied");
+                        return;
                     }
 
                     ch->sess_intent = 1;
@@ -7401,8 +7405,7 @@ s3_srv_h3_channel_read(s3_event_t *ev)
                      * exec request rides as a no-op success, the ring
                      * replay and the live output resume */
 
-                    if (ch->attach != NULL &&
-                        s3_srv_session_reattach(ch, 0, 0, 0, 0) == S3_OK) {
+                    if (ch->attach != NULL && s3_srv_session_reattach(ch, 0, 0, 0, 0) == S3_OK) {
                         ch->sess_intent = 1;
 
                         s3_srv_report("INTEROP-SESSION-ATTACH\n");
@@ -8299,6 +8302,7 @@ s3_srv_usage(FILE *out, const char *prog)
             " --max-reverse-forwards default),\n"
             "      SSH3_SFTP_JAIL=chroot|lexical (the --sftp-jail flag overrides),\n"
             "      SSH3_PASSWORD_SYSTEM=on|off (the --password-system default),\n"
+            "      SSH3_USE_PAM=on|off (the --use-pam default),\n"
             "      SSH3C_PROTO=1 adds the runner protocol markers to stdout;\n"
             "      LISTEN_PID/LISTEN_FDS switch to systemd socket activation,"
             " the passed UDP\n"
@@ -8392,14 +8396,6 @@ main(int argc, char **argv)
                          "invalid SSH3_PARKED_MAX \"%s\", using the default",
                          getenv("SSH3_PARKED_MAX"));
         }
-    }
-
-    /* the PAM build gate (the item 17): the explicit on without the
-     * pam headers is the start refusal (the sshd UsePAM canon) */
-
-    if (s3_srv_use_pam && !s3_ssh3_pam_available()) {
-        fprintf(stderr, "ssh3-server: --use-pam requires the build with the pam headers\n");
-        return 1;
     }
 
     s3_ssh3_session_park_setup(s3_srv_parked_max, s3_srv_park_seconds);
@@ -8597,6 +8593,27 @@ main(int argc, char **argv)
         } else if (env != NULL) {
             s3_log_error(S3_LOG_WARN, &s3_srv_log, 0,
                          "invalid SSH3_PASSWORD_SYSTEM \"%s\", keeping the default", env);
+        }
+    }
+
+    /*
+     * the PAM session registration default (the item 17): the same
+     * ParseBool forms, it parses before the pre-scan - the explicit
+     * --use-pam on|off overrides it either way (the pattern of the
+     * password knobs above); the flag and the env stay the one switch
+     * the man page and the unit drop-ins name
+     */
+
+    {
+        const char *env = getenv("SSH3_USE_PAM");
+        unsigned    v;
+
+        if (env != NULL && s3_srv_parse_bool(env, &v) == S3_OK) {
+            s3_srv_use_pam = v;
+
+        } else if (env != NULL) {
+            s3_log_error(S3_LOG_WARN, &s3_srv_log, 0,
+                         "invalid SSH3_USE_PAM \"%s\", keeping the default", env);
         }
     }
 
@@ -8920,6 +8937,21 @@ main(int argc, char **argv)
                 n++;
             }
         }
+    }
+
+    /*
+     * the PAM build gate (the item 17): the explicit on without the
+     * pam headers is the start refusal (the sshd UsePAM canon).  the
+     * check rides after the pre-scan - the flag and the env default
+     * parse above it; the gate before the parse saw only the built-in
+     * default, a stub build started with --use-pam on and answered
+     * every pty session with the silent per-session decline (the live
+     * deployment caught it)
+     */
+
+    if (s3_srv_use_pam && !s3_ssh3_pam_available()) {
+        fprintf(stderr, "ssh3-server: --use-pam requires the build with the pam headers\n");
+        return 1;
     }
 
     while ((opt = getopt(argc, argv, "l:c:k:h:A:d:i:L:P:H:K:3p:o:vV")) != -1) {

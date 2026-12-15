@@ -32,6 +32,7 @@ test_ssh3_pam(void)
 {
     s3_pool_t             *pool = s3_pam_make_pool();
     s3_ssh3_pam_session_t *h = NULL;
+    char                   err[256];
 
     S3_ASSERT(pool != NULL);
 
@@ -45,21 +46,21 @@ test_ssh3_pam(void)
 
     /* the arg validation declines before any pam call */
 
-    S3_ASSERT(s3_ssh3_pam_session_start(NULL, "ssh3d", "u", "h", "t", &h, NULL, 0) ==
-              S3_DECLINED);
-    S3_ASSERT(s3_ssh3_pam_session_start(pool, NULL, "u", "h", "t", &h, NULL, 0) ==
-              S3_DECLINED);
-    S3_ASSERT(s3_ssh3_pam_session_start(pool, "ssh3d", NULL, "h", "t", &h, NULL, 0) ==
-              S3_DECLINED);
+    S3_ASSERT(s3_ssh3_pam_session_start(NULL, "ssh3d", "u", "h", "t", &h, NULL, 0) == S3_DECLINED);
+    S3_ASSERT(s3_ssh3_pam_session_start(pool, NULL, "u", "h", "t", &h, NULL, 0) == S3_DECLINED);
+    S3_ASSERT(s3_ssh3_pam_session_start(pool, "ssh3d", NULL, "h", "t", &h, NULL, 0) == S3_DECLINED);
     S3_ASSERT(h == NULL);
 
     /* the end of the NULL handle is a no-op */
 
     s3_ssh3_pam_session_end(NULL);
 
-#if defined(S3_HAVE_PAM)
+    /* the accessors answer empty on the NULL handle */
 
-    char err[256];
+    S3_ASSERT(s3_ssh3_pam_session_env(NULL) == NULL);
+    S3_ASSERT(s3_ssh3_pam_session_scope(NULL)[0] == '\0');
+
+#if defined(S3_HAVE_PAM)
 
     /*
      * the host policy deny (the deny semantics of the item): the REAL
@@ -68,9 +69,8 @@ test_ssh3_pam(void)
      * the open (the e2e stand carries the positive path)
      */
 
-    S3_ASSERT(s3_ssh3_pam_session_start(pool, "sshd", "ssh3-unittest-user-xyz",
-                                        "192.0.2.9", "pts/5", &h, err,
-                                        sizeof(err)) == S3_DECLINED);
+    S3_ASSERT(s3_ssh3_pam_session_start(pool, "sshd", "ssh3-unittest-user-xyz", "192.0.2.9",
+                                        "pts/5", &h, err, sizeof(err)) == S3_DECLINED);
     S3_ASSERT(h == NULL);
     S3_ASSERT(err[0] != '\0');
 
@@ -80,11 +80,18 @@ test_ssh3_pam(void)
 
 #else
 
-    /* the stub build declines everything */
+    /*
+     * the stub build declines everything and names the reason: the
+     * empty decline read as the host policy denial in the runtime
+     * logs (the live deployment caught the stub deb on that shape)
+     */
 
-    S3_ASSERT(s3_ssh3_pam_session_start(pool, "ssh3d", "max", "192.0.2.9", "pts/5", &h,
-                                        NULL, 0) == S3_DECLINED);
+    S3_ASSERT(s3_ssh3_pam_session_start(pool, "ssh3d", "max", "192.0.2.9", "pts/5", &h, err,
+                                        sizeof(err)) == S3_DECLINED);
     S3_ASSERT(h == NULL);
+    S3_ASSERT(err[0] != '\0');
+    S3_ASSERT(s3_ssh3_pam_session_env(h) == NULL);
+    S3_ASSERT(s3_ssh3_pam_session_scope(h)[0] == '\0');
 
 #endif
 

@@ -93,10 +93,14 @@ struct s3_ssh3_session_srv_s {
 
     /*
      * the PAM session registration (the backlogged item 17): the
-     * holder rides the pointer, the err text rides for the deny log
+     * holder rides the pointer, the err text rides for the deny log,
+     * the scope path of the logind session unit (the pam open moved
+     * the holder into it) carries the child of the spawn into the
+     * session cgroup - empty on the hosts without the move
      */
     void *pam_session;
     char  pam_err[256];
+    char  pam_scope[168];
 
     unsigned pty : 1;
     unsigned open : 1; /* LARVAL : OPEN */

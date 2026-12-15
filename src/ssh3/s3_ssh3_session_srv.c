@@ -163,13 +163,28 @@ s3_ssh3_session_nonblock(int fd)
  * the env allow-list (I-2): the fixed set of names the server quotes
  * into a child environment; every quoting site (the run-as identity
  * block, the pty-req TERM, the agent socket of the app, the LANG
- * fallback of the envp builder) rides it through
- * s3_ssh3_session_srv_env(), a future call site cannot bypass the
- * gate
+ * fallback of the envp builder, the pam env of the session) rides it
+ * through s3_ssh3_session_srv_env(), a future call site cannot bypass
+ * the gate; the XDG_* names are the pam_systemd output of the host
+ * session stack (the trusted side, quoted onto the child only on the
+ * matching run-as identity of the pam session)
  */
 
 static const char *const s3_ssh3_env_allow[] = {
-    "TERM", "USER", "LOGNAME", "HOME", "SHELL", "SSH_AUTH_SOCK", "LANG",
+    "TERM",
+    "USER",
+    "LOGNAME",
+    "HOME",
+    "SHELL",
+    "SSH_AUTH_SOCK",
+    "LANG",
+    "XDG_SESSION_ID",
+    "XDG_SESSION_TYPE",
+    "XDG_SESSION_CLASS",
+    "XDG_SESSION_DESKTOP",
+    "XDG_SEAT",
+    "XDG_VTNR",
+    "XDG_RUNTIME_DIR",
 };
 
 s3_int_t
@@ -590,6 +605,63 @@ s3_ssh3_session_spawn(s3_ssh3_session_srv_t *s, char *const argv[])
     if (pid == 0) {
 
         /* the child: the exec failure answers 127 like the shells do */
+
+        /*
+         * the host identity of the session (the item 17 wave), while
+         * the child is still root: the audit loginuid names every
+         * process of the session for the audit trail (the sshd
+         * pam_loginuid shape), the logind scope move puts the process
+         * into the session unit the pam open created (the
+         * terminate-session and the crash hygiene of the logind
+         * sessions - the daemon cgroup no longer hides the shells).
+         * both best-effort: the auditless kernel, the already-set
+         * loginuid or a cgroupfs refusing the write keep the daemon
+         * defaults
+         */
+
+        if (s->run_as_name != NULL) {
+
+            char text[16];
+            int  fd;
+            int  len = snprintf(text, sizeof(text), "%lu", (unsigned long)s->run_as_uid);
+
+            fd = open("/proc/self/loginuid", O_WRONLY);
+
+            if (fd >= 0) {
+
+                if (write(fd, text, (size_t)len) < 0) {
+                    /* the loginuid already set or the auditless host:
+                     * the inherited value rides */
+                }
+
+                (void)close(fd);
+            }
+        }
+
+        if (s->pam_scope[0] != '\0') {
+
+            char path[256]; /* the mount prefix + the scope path + the procs tail */
+            char pid[16];
+            int  fd;
+            int  len;
+
+            snprintf(path, sizeof(path), "/sys/fs/cgroup/%s/cgroup.procs", s->pam_scope);
+
+            fd = open(path, O_WRONLY);
+
+            if (fd >= 0) {
+
+                len = snprintf(pid, sizeof(pid), "%d", (int)getpid());
+
+                if (write(fd, pid, (size_t)len) < 0) {
+                    /* the delegated user slice or the container
+                     * cgroupfs refuses the move: the daemon cgroup
+                     * keeps the process */
+                }
+
+                (void)close(fd);
+            }
+        }
 
         /*
          * the identity drop of the session (P7.3) goes FIRST, before
@@ -1186,8 +1258,7 @@ s3_ssh3_session_reap_timer(s3_event_t *ev)
     ev->timedout = 0;
 
     if (getenv("S3_PARK_DIAG") != NULL) {
-        fprintf(stderr, "PARK-DIAG reap-fire pid=%d cb=%p\n", s->pid,
-                (void *)s->pump_cb);
+        fprintf(stderr, "PARK-DIAG reap-fire pid=%d cb=%p\n", s->pid, (void *)s->pump_cb);
         fflush(stderr);
     }
 
@@ -1691,8 +1762,9 @@ s3_ssh3_session_srv_utmp_end(s3_ssh3_session_srv_t *s)
 s3_int_t
 s3_ssh3_session_srv_pam_begin(s3_ssh3_session_srv_t *s)
 {
-    char  tty[64];
-    size_t i;
+    s3_int_t rc;
+    char     tty[64];
+    size_t   i;
 
     if (s == NULL || !s->pty || s->utmp_line[0] == '\0' || s->utmp_user[0] == '\0' ||
         s->pam_session != NULL) {
@@ -1709,10 +1781,61 @@ s3_ssh3_session_srv_pam_begin(s3_ssh3_session_srv_t *s)
         memmove(tty, tty + 5, strlen(tty + 5) + 1);
     }
 
-    return s3_ssh3_pam_session_start(s->pool, S3_SSH3_PAM_DEFAULT_SERVICE, s->utmp_user,
-                                     s->utmp_host, tty,
-                                     (s3_ssh3_pam_session_t **)&s->pam_session,
-                                     s->pam_err, sizeof(s->pam_err));
+    rc = s3_ssh3_pam_session_start(s->pool, S3_SSH3_PAM_DEFAULT_SERVICE, s->utmp_user, s->utmp_host,
+                                   tty, (s3_ssh3_pam_session_t **)&s->pam_session, s->pam_err,
+                                   sizeof(s->pam_err));
+
+    if (rc != S3_OK) {
+        return rc;
+    }
+
+    /*
+     * the pam env of the session (the XDG_* set of pam_systemd) and
+     * the logind scope ride to the child at the spawn - both only on
+     * the matching identity: the single-identity daemon has no user to
+     * name the runtime directory for, a CONNECT name off the run-as
+     * resolution keeps the registration informational
+     */
+
+    if (s->run_as_name == NULL || s3_strcmp(s->run_as_name, s->utmp_user) != 0) {
+        return S3_OK;
+    }
+
+    {
+
+        char *const *env = s3_ssh3_pam_session_env(s->pam_session);
+        size_t       i;
+
+        for (i = 0; env != NULL && env[i] != NULL; i++) {
+
+            const char *eq = strchr(env[i], '=');
+            size_t      n;
+            char        name[64];
+
+            if (eq == NULL || eq[1] == '\0') {
+                continue;
+            }
+
+            n = (size_t)(eq - env[i]);
+
+            if (n == 0 || n >= sizeof(name)) {
+                continue;
+            }
+
+            memcpy(name, env[i], n);
+            name[n] = '\0';
+
+            /* the refused entry (a future gate edit) or a failed pool
+             * quote loses that one variable, the session rides */
+
+            (void)s3_ssh3_session_srv_env(s, name, eq + 1);
+        }
+
+        snprintf(s->pam_scope, sizeof(s->pam_scope), "%s",
+                 s3_ssh3_pam_session_scope(s->pam_session));
+    }
+
+    return S3_OK;
 }
 
 /*

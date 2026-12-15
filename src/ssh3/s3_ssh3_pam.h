@@ -49,13 +49,30 @@ typedef struct s3_ssh3_pam_session_s s3_ssh3_pam_session_t;
  */
 
 s3_int_t s3_ssh3_pam_session_start(s3_pool_t *pool, const char *service, const char *user,
-                                   const char *host, const char *tty,
-                                   s3_ssh3_pam_session_t **out, char *errbuf, size_t errsz);
+                                   const char *host, const char *tty, s3_ssh3_pam_session_t **out,
+                                   char *errbuf, size_t errsz);
 
 /* the session close of the handle the start returned (the paired
  * close rides the same process the open ran in - the pam state) */
 
 void s3_ssh3_pam_session_end(s3_ssh3_pam_session_t *session);
+
+/*
+ * the pam environment of the open session (the "NAME=VALUE" entries
+ * the stack quoted - the XDG_* set of pam_systemd), NULL ends the
+ * array; the pool of the start owns the strings
+ */
+
+char *const *s3_ssh3_pam_session_env(const s3_ssh3_pam_session_t *session);
+
+/*
+ * the cgroup path of the logind session scope the open created (the
+ * holder moved into it), empty on the hosts without the move (the
+ * BUSY-in-a-session shape, the non-logind stacks); the child of the
+ * spawn rides the path into the session unit (the cgroup.procs write)
+ */
+
+const char *s3_ssh3_pam_session_scope(const s3_ssh3_pam_session_t *session);
 
 /* 1 when the build links the host libpam (the flag of the server
  * refuses to start with the use-pam on without it) */

@@ -3,9 +3,13 @@
 # session of the root-run daemon registers in the logind session
 # store (loginctl) - the w(1)/who(1) visibility on the systemd hosts
 #
-#   1. the pty session with UsePAM on: the logind session of the
-#      service ssh3d appears, closes with the session
-#   2. the UsePAM off control: no logind session
+#   1. the pty session with --use-pam on: the logind session of the
+#      service ssh3d appears, the pam env (XDG_SESSION_ID), the audit
+#      loginuid and the logind scope cgroup ride the session child,
+#      the session closes with the pty
+#   2. the env form SSH3_USE_PAM=1 registers the same way (the env
+#      default of the flag)
+#   3. the --use-pam off control: no logind session
 #
 # the verdicts: PAM-E2E OK / FAILED
 #
@@ -48,7 +52,7 @@ cleanup() {
         wait "$p" 2>/dev/null
     done
 
-    rm -rf "$WORK"
+    [ "${KEEP:-0}" = "1" ] || rm -rf "$WORK"
 }
 
 trap cleanup EXIT INT TERM
@@ -84,12 +88,18 @@ mkdir -p "$WORK/home/.ssh3"
 
 S_PID=
 
-start_srv() {
-    S_P=$((49700 + ($$ % 300)))
+# the daemon port rides the global (the function must not run in the
+# $( ) subshell: the SRVPIDS bookkeeping would land in the subshell and
+# the cleanup would kill nothing - the leak the wave caught)
 
-    setsid nohup env SSH3C_PROTO=1 "$BIN" -3 -l "127.0.0.1:$S_P" \
+SRV_PORT=0
+
+start_srv() {
+    SRV_PORT=$((49700 + ($$ % 300)))
+
+    nohup env SSH3C_PROTO=1 "$BIN" -3 -l "127.0.0.1:$SRV_PORT" \
         -c "$WORK/cert.pem" -k "$WORK/key.pem" \
-        -K "$WORK/authorized_keys" > "$S_LOG" 2>&1 < /dev/null &
+        -K "$WORK/authorized_keys" --use-pam on > "$S_LOG" 2>&1 < /dev/null &
     S_PID=$!
     SRVPIDS="$SRVPIDS $S_PID"
 
@@ -98,7 +108,6 @@ start_srv() {
     while [ "$S_J" -lt 50 ]; do
 
         if grep -q INTEROP-LISTEN "$S_LOG" 2>/dev/null; then
-            grep -oE 'port=[0-9]+' "$S_LOG" | head -1 | cut -d= -f2
             return 0
         fi
 
@@ -117,7 +126,9 @@ pam_sessions() {
 
 echo "== leg 1: the pty session registers in the logind"
 
-PORT=$(start_srv) || die "the daemon did not start"
+start_srv || die "the daemon did not start"
+
+PORT=$SRV_PORT
 
 printf '%s x509-certificate %s\n' "127.0.0.1:$PORT/ssh3-term" \
     "$(openssl x509 -in "$WORK/cert.pem" -outform DER | base64 -w0)" \
@@ -125,7 +136,8 @@ printf '%s x509-certificate %s\n' "127.0.0.1:$PORT/ssh3-term" \
 
 BEFORE=$(pam_sessions)
 
-echo 'loginctl list-sessions --no-legend | grep ssh3d; w; sleep 1; exit' | HOME="$WORK/home" timeout -k 5 30 \
+echo 'loginctl list-sessions --no-legend | grep ssh3d; echo "S3XDG=$XDG_SESSION_ID S3LUID=$(cat /proc/self/loginuid) S3SCOPE=$(grep -o "session-[^.]*\.scope" /proc/self/cgroup | head -1)"; w; sleep 1; exit' \
+    | HOME="$WORK/home" timeout -k 5 30 \
     script -qec "$BUILD/ssh3 -i $WORK/priv.pem max@127.0.0.1:$PORT/ssh3-term" \
     /dev/null > "$WORK/session.out" 2>&1
 
@@ -133,6 +145,24 @@ if tr -d '\r' < "$WORK/session.out" | grep -q "ssh3d"; then
     pass "the ssh3d logind session visible inside the pty (loginctl + w)"
 else
     fail "no ssh3d logind session inside the pty session"
+fi
+
+if tr -d '\r' < "$WORK/session.out" | grep -qE "S3XDG=[0-9A-Za-z]+"; then
+    pass "the pam env rides the session child (XDG_SESSION_ID)"
+else
+    fail "no XDG_SESSION_ID in the session child env"
+fi
+
+if tr -d '\r' < "$WORK/session.out" | grep -qE "S3LUID=[0-9]+"; then
+    pass "the audit loginuid of the session identity is set"
+else
+    fail "the session child loginuid is unset (4294967295)"
+fi
+
+if tr -d '\r' < "$WORK/session.out" | grep -q "S3SCOPE=session-"; then
+    pass "the session child rides the logind scope cgroup"
+else
+    fail "the session child stayed out of the logind scope"
 fi
 
 echo "== leg 2: the session closed with the pty (the grace poll)"
@@ -155,11 +185,11 @@ else
     fail "the logind session leaks"
 fi
 
-echo "== leg 3: the UsePAM off keeps the logind clean (the control)"
+echo "== leg 3: the env form SSH3_USE_PAM=1 registers (the env default)"
 
 S2_P=$((49700 + ($$ % 300) + 100))
 
-setsid nohup env SSH3C_PROTO=1 SSH3_USE_PAM=0 "$BIN" -3 -l "127.0.0.1:$S2_P" \
+nohup env SSH3C_PROTO=1 SSH3_USE_PAM=1 "$BIN" -3 -l "127.0.0.1:$S2_P" \
     -c "$WORK/cert.pem" -k "$WORK/key.pem" \
     -K "$WORK/authorized_keys" > "$WORK/srv2.log" 2>&1 < /dev/null &
 S_PID2=$!
@@ -183,16 +213,55 @@ printf '%s x509-certificate %s\n' "127.0.0.1:$S2_P/ssh3-term" \
 
 BEFORE2=$(pam_sessions)
 
-echo 'exit' | HOME="$WORK/home" timeout -k 5 30 \
+echo 'loginctl list-sessions --no-legend | grep ssh3d; sleep 1; exit' \
+    | HOME="$WORK/home" timeout -k 5 30 \
     script -qec "$BUILD/ssh3 -i $WORK/priv.pem max@127.0.0.1:$S2_P/ssh3-term" \
+    /dev/null > "$WORK/session2.out" 2>&1
+
+if tr -d '\r' < "$WORK/session2.out" | grep -q "ssh3d"; then
+    pass "the env form SSH3_USE_PAM=1 registers the logind session"
+else
+    fail "the env form SSH3_USE_PAM=1 did not register"
+fi
+
+echo "== leg 4: the explicit off keeps the logind clean (the control)"
+
+S3_P=$((49700 + ($$ % 300) + 200))
+
+nohup env SSH3C_PROTO=1 "$BIN" -3 -l "127.0.0.1:$S3_P" \
+    -c "$WORK/cert.pem" -k "$WORK/key.pem" \
+    -K "$WORK/authorized_keys" --use-pam off > "$WORK/srv3.log" 2>&1 < /dev/null &
+S_PID3=$!
+SRVPIDS="$SRVPIDS $S_PID3"
+
+S_J=0
+
+while [ "$S_J" -lt 50 ]; do
+
+    if grep -q "port=$S3_P" "$WORK/srv3.log" 2>/dev/null; then
+        break
+    fi
+
+    sleep 0.1
+    S_J=$((S_J + 1))
+done
+
+printf '%s x509-certificate %s\n' "127.0.0.1:$S3_P/ssh3-term" \
+    "$(openssl x509 -in "$WORK/cert.pem" -outform DER | base64 -w0)" \
+    > "$WORK/home/.ssh3/known_hosts"
+
+BEFORE3=$(pam_sessions)
+
+echo 'exit' | HOME="$WORK/home" timeout -k 5 30 \
+    script -qec "$BUILD/ssh3 -i $WORK/priv.pem max@127.0.0.1:$S3_P/ssh3-term" \
     /dev/null > /dev/null 2>&1
 
-AFTER2=$(pam_sessions)
+AFTER3=$(pam_sessions)
 
-if [ "$AFTER2" -le "$BEFORE2" ]; then
-    pass "the UsePAM off keeps the logind clean"
+if [ "$AFTER3" -le "$BEFORE3" ]; then
+    pass "the explicit off keeps the logind clean"
 else
-    fail "the UsePAM off still registers ($BEFORE2 -> $AFTER2)"
+    fail "the explicit off still registers ($BEFORE3 -> $AFTER3)"
 fi
 
 echo
