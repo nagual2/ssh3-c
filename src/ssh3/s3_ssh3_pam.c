@@ -50,6 +50,7 @@ s3_ssh3_pam_conv(int msgc, const struct pam_message **msg, struct pam_response *
 {
     (void)msgc;
     (void)msg;
+    (void)resp;
     (void)appdata;
 
     return PAM_CONV_ERR;
@@ -79,7 +80,7 @@ s3_ssh3_pam_holder(int service_pipe, int cmd_pipe, const char *service, const ch
 
     if (rc != PAM_SUCCESS) {
         n = snprintf(err, sizeof(err), "1pam_start: %s", pam_strerror(NULL, rc));
-        (void)write(service_pipe, err, (size_t)n);
+        if (write(service_pipe, err, (size_t)n) < 0) { _exit(1); }
         _exit(1);
     }
 
@@ -90,7 +91,7 @@ s3_ssh3_pam_holder(int service_pipe, int cmd_pipe, const char *service, const ch
 
     if (rc != PAM_SUCCESS) {
         n = snprintf(err, sizeof(err), "1acct: %s", pam_strerror(pamh, rc));
-        (void)write(service_pipe, err, (size_t)n);
+        if (write(service_pipe, err, (size_t)n) < 0) { _exit(1); }
         pam_end(pamh, rc);
         _exit(1);
     }
@@ -99,12 +100,12 @@ s3_ssh3_pam_holder(int service_pipe, int cmd_pipe, const char *service, const ch
 
     if (rc != PAM_SUCCESS) {
         n = snprintf(err, sizeof(err), "1open: %s", pam_strerror(pamh, rc));
-        (void)write(service_pipe, err, (size_t)n);
+        if (write(service_pipe, err, (size_t)n) < 0) { _exit(1); }
         pam_end(pamh, rc);
         _exit(1);
     }
 
-    (void)write(service_pipe, "0", 1);
+    if (write(service_pipe, "0", 1) < 0) { _exit(1); }
 
     /* the session lifetime: the command pipe close (the parent end
      * call or the daemon death) runs the close here */
@@ -265,12 +266,6 @@ s3_ssh3_pam_session_end(s3_ssh3_pam_session_t *session)
 
     (void)kill(session->pid, SIGKILL);
     (void)waitpid(session->pid, &status, 0);
-}
-
-s3_int_t
-s3_ssh3_pam_available(void)
-{
-    return 1;
 }
 
 #else /* the builds without the pam headers: the decline stub */
