@@ -315,7 +315,7 @@ warning and every Basic attempt against the system accounts fails
 closed (the decline before any lookup), the file backend serves as
 usual.
 .It Fl -use-pam Op Cm on | off
-The host PAM session registration of the pty sessions
+The host PAM session registration of the pty and the exec sessions
 .Pq the UsePAM of the sshd canon :
 the acct and the session steps ride the stack of the service
 .Pa /etc/pam.d/ssh3d ,
@@ -323,8 +323,9 @@ the host account policy
 .Pq the expiry, the faillock, the nologin, the central directory
 denies after our own authentication passed, and
 .Xr pam_systemd 8
-puts the session into the logind store
-.Pq the w(1)/who(1)/loginctl(1) visibility .
+puts the sessions into the logind store
+.Pq the w(1)/who(1)/loginctl(1) visibility ,
+the exec riding the "ssh" tty kludge of OpenSSH.
 The bare flag is the explicit on, the value form carries the verdict
 .Pq the ParseBool shapes ;
 the env default
@@ -616,13 +617,14 @@ The ParseBool default of
 .Pf ( Li 1 ,
 .Li true ,
 .Li t
-register the pty sessions with the host PAM stack,
+register the pty and the exec sessions with the host PAM stack,
 .Li 0 ,
 .Li false ,
 .Li f
 keep them out), the explicit
 .Fl -use-pam Cm on | off
 overrides it (the env default for systemd EnvironmentFile installs;
+the Debian carrier packages ship it on, the openssh canon;
 a build without the pam headers refuses the on at startup).
 .It Ev SSH3_MAX_UNAUTH_CONVERSATIONS
 The env default of

@@ -1,15 +1,23 @@
 #!/bin/sh
 # the PAM session registration e2e (the backlogged item 17): the pty
-# session of the root-run daemon registers in the logind session
-# store (loginctl) - the w(1)/who(1) visibility on the systemd hosts
+# and the exec sessions of the root-run daemon register in the logind
+# session store - the w(1)/who(1) visibility on the systemd hosts
 #
 #   1. the pty session with --use-pam on: the logind session of the
-#      service ssh3d appears, the pam env (XDG_SESSION_ID), the audit
-#      loginuid and the logind scope cgroup ride the session child,
-#      the session closes with the pty
+#      service ssh3d appears (the show-session Service verdict), the
+#      pam env (XDG_SESSION_ID), the audit loginuid and the logind
+#      scope cgroup ride the session child, the session closes with
+#      the pty
 #   2. the env form SSH3_USE_PAM=1 registers the same way (the env
 #      default of the flag)
-#   3. the --use-pam off control: no logind session
+#   3. the --use-pam off control: no ssh3d session appears
+#   4. the exec-only session registers too (the PAM_TTY "ssh" kludge
+#      of OpenSSH) and closes with the command
+#
+# the observability: loginctl list-sessions carries no service
+# column, the verdicts ride the show-session Service property of the
+# session ids (the honest shape - the service-name grep of the list
+# never matched anything)
 #
 # the verdicts: PAM-E2E OK / FAILED
 #
@@ -118,10 +126,20 @@ start_srv() {
     return 1
 }
 
-# the logind session count of the service ssh3d
+# the session ids of the host at the moment
 
-pam_sessions() {
-    loginctl list-sessions --no-legend 2>/dev/null | grep -c " ssh3d " || true
+session_ids() {
+    loginctl list-sessions --no-legend 2>/dev/null | awk '{print $1}' | sort
+}
+
+# the ssh3d sessions among the ids (the Service property carries the
+# pam service name, the list-sessions table does not)
+
+ssh3d_of() {
+    for s in "$@"; do
+        [ "$(loginctl show-session "$s" -p Service 2>/dev/null | cut -d= -f2)" = "ssh3d" ] \
+            && printf '%s\n' "$s"
+    done
 }
 
 echo "== leg 1: the pty session registers in the logind"
@@ -132,17 +150,15 @@ PORT=$SRV_PORT
 
 printf '%s x509-certificate %s\n' "127.0.0.1:$PORT/ssh3-term" \
     "$(openssl x509 -in "$WORK/cert.pem" -outform DER | base64 -w0)" \
-    > "$WORK/home/.ssh3/known_hosts"
+    >> "$WORK/home/.ssh3/known_hosts"
 
-BEFORE=$(pam_sessions)
-
-echo 'loginctl list-sessions --no-legend | grep ssh3d; echo "S3XDG=$XDG_SESSION_ID S3LUID=$(cat /proc/self/loginuid) S3SCOPE=$(grep -o "session-[^.]*\.scope" /proc/self/cgroup | head -1)"; w; sleep 1; exit' \
+echo 'for s in $(loginctl list-sessions --no-legend | awk "{print \$1}"); do [ "$(loginctl show-session "$s" -p Service | cut -d= -f2)" = ssh3d ] && echo "REG""-OK-$s"; done; echo "S3XDG=$XDG_SESSION_ID S3LUID=$(cat /proc/self/loginuid) S3SCOPE=$(grep -o "session-[^.]*\.scope" /proc/self/cgroup | head -1)"; w; sleep 1; exit' \
     | HOME="$WORK/home" timeout -k 5 30 \
     script -qec "$BUILD/ssh3 -i $WORK/priv.pem max@127.0.0.1:$PORT/ssh3-term" \
     /dev/null > "$WORK/session.out" 2>&1
 
-if tr -d '\r' < "$WORK/session.out" | grep -q "ssh3d"; then
-    pass "the ssh3d logind session visible inside the pty (loginctl + w)"
+if tr -d '\r' < "$WORK/session.out" | grep -q "REG-OK-"; then
+    pass "the ssh3d logind session visible inside the pty (show-session Service)"
 else
     fail "no ssh3d logind session inside the pty session"
 fi
@@ -167,11 +183,13 @@ fi
 
 echo "== leg 2: the session closed with the pty (the grace poll)"
 
+REGID=$(tr -d '\r' < "$WORK/session.out" | grep -oE "REG-OK-[A-Za-z0-9]+" | head -1 | cut -d- -f3)
+
 S_I=0
 
 while [ "$S_I" -lt 40 ]; do
 
-    if [ "$(pam_sessions)" -le "$BEFORE" ]; then
+    if [ -n "$REGID" ] && ! loginctl show-session "$REGID" >/dev/null 2>&1; then
         break
     fi
 
@@ -179,10 +197,10 @@ while [ "$S_I" -lt 40 ]; do
     S_I=$((S_I + 1))
 done
 
-if [ "$(pam_sessions)" -le "$BEFORE" ]; then
+if [ -n "$REGID" ] && ! loginctl show-session "$REGID" >/dev/null 2>&1; then
     pass "the logind session closed with the pty session"
 else
-    fail "the logind session leaks"
+    fail "the logind session leaks (id $REGID)"
 fi
 
 echo "== leg 3: the env form SSH3_USE_PAM=1 registers (the env default)"
@@ -206,19 +224,20 @@ while [ "$S_J" -lt 50 ]; do
     sleep 0.1
     S_J=$((S_J + 1))
 done
-
 printf '%s x509-certificate %s\n' "127.0.0.1:$S2_P/ssh3-term" \
     "$(openssl x509 -in "$WORK/cert.pem" -outform DER | base64 -w0)" \
-    > "$WORK/home/.ssh3/known_hosts"
+    >> "$WORK/home/.ssh3/known_hosts"
 
-BEFORE2=$(pam_sessions)
+BEFORE_IDS="$WORK/ids3.before"
 
-echo 'loginctl list-sessions --no-legend | grep ssh3d; sleep 1; exit' \
+session_ids > "$BEFORE_IDS"
+
+echo 'for s in $(loginctl list-sessions --no-legend | awk "{print \$1}"); do [ "$(loginctl show-session "$s" -p Service | cut -d= -f2)" = ssh3d ] && echo "REG""-OK-$s"; done; sleep 1; exit' \
     | HOME="$WORK/home" timeout -k 5 30 \
     script -qec "$BUILD/ssh3 -i $WORK/priv.pem max@127.0.0.1:$S2_P/ssh3-term" \
     /dev/null > "$WORK/session2.out" 2>&1
 
-if tr -d '\r' < "$WORK/session2.out" | grep -q "ssh3d"; then
+if tr -d '\r' < "$WORK/session2.out" | grep -q "REG-OK-"; then
     pass "the env form SSH3_USE_PAM=1 registers the logind session"
 else
     fail "the env form SSH3_USE_PAM=1 did not register"
@@ -248,20 +267,87 @@ done
 
 printf '%s x509-certificate %s\n' "127.0.0.1:$S3_P/ssh3-term" \
     "$(openssl x509 -in "$WORK/cert.pem" -outform DER | base64 -w0)" \
-    > "$WORK/home/.ssh3/known_hosts"
+    >> "$WORK/home/.ssh3/known_hosts"
 
-BEFORE3=$(pam_sessions)
+BEFORE4="$WORK/ids4.before"
+
+session_ids > "$BEFORE4"
 
 echo 'exit' | HOME="$WORK/home" timeout -k 5 30 \
     script -qec "$BUILD/ssh3 -i $WORK/priv.pem max@127.0.0.1:$S3_P/ssh3-term" \
     /dev/null > /dev/null 2>&1
 
-AFTER3=$(pam_sessions)
+AFTER4="$WORK/ids4.after"
 
-if [ "$AFTER3" -le "$BEFORE3" ]; then
+session_ids > "$AFTER4"
+
+NEW4=$(comm -13 "$BEFORE4" "$AFTER4")
+SSH3D_NEW4=$(ssh3d_of $NEW4)
+
+if [ -z "$SSH3D_NEW4" ]; then
     pass "the explicit off keeps the logind clean"
 else
-    fail "the explicit off still registers ($BEFORE3 -> $AFTER3)"
+    fail "the explicit off still registers ($SSH3D_NEW4)"
+fi
+
+echo "== leg 5: the exec-only session registers (the PAM_TTY ssh kludge)"
+
+BEFORE5="$WORK/ids5.before"
+
+session_ids > "$BEFORE5"
+
+HOME="$WORK/home" timeout -k 5 30 \
+    script -qec "$BUILD/ssh3 -T -i $WORK/priv.pem max@127.0.0.1:$PORT/ssh3-term 'sleep 6'" \
+    /dev/null > "$WORK/exec5.out" 2>&1 &
+C5_PID=$!
+
+FOUND5=
+S_I=0
+
+while [ "$S_I" -lt 24 ]; do
+
+    DURING5="$WORK/ids5.during"
+
+    session_ids > "$DURING5"
+
+    FOUND5=$(ssh3d_of $(comm -13 "$BEFORE5" "$DURING5") 2>/dev/null)
+
+    if [ -n "$FOUND5" ]; then
+        break
+    fi
+
+    sleep 0.25
+    S_I=$((S_I + 1))
+done
+
+if [ -n "$FOUND5" ]; then
+    pass "the exec-only session rides the logind store"
+else
+    fail "no logind session for the exec-only session"
+    echo "   -- the client output tail:"
+    tr -d '\r' < "$WORK/exec5.out" | tail -3 | sed 's/^/   | /'
+    echo "   -- the daemon log tail:"
+    tail -6 "$S_LOG" | sed 's/^/   | /'
+fi
+
+wait "$C5_PID" 2>/dev/null
+
+S_I=0
+
+while [ "$S_I" -lt 40 ]; do
+
+    if ! loginctl show-session "${FOUND5:-none}" >/dev/null 2>&1; then
+        break
+    fi
+
+    sleep 0.25
+    S_I=$((S_I + 1))
+done
+
+if [ -n "$FOUND5" ] && ! loginctl show-session "$FOUND5" >/dev/null 2>&1; then
+    pass "the exec logind session closed with the command"
+else
+    fail "the exec logind session leaks (id $FOUND5)"
 fi
 
 echo

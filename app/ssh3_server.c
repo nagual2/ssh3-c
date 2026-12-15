@@ -7423,8 +7423,29 @@ s3_srv_h3_channel_read(s3_event_t *ev)
                         break;
                     }
 
-                    if (s3_srv_session_start(ch) != S3_OK ||
-                        s3_ssh3_session_srv_exec(ch->sess, s3_srv_session_shell_of(ch),
+                    if (s3_srv_session_start(ch) != S3_OK) {
+                        fprintf(stderr, "ssh3-server: exec failed\n");
+                        break;
+                    }
+
+                    /*
+                     * the host policy denial covers the exec sessions
+                     * too (the sshd acct applies to every session
+                     * shape): the tty item rides the "ssh" kludge, the
+                     * logind session carries the exec like the shell;
+                     * the refusal is the channel cancel (the stub
+                     * build rode the break hole on the pty leg)
+                     */
+
+                    if (s3_srv_use_pam && s3_ssh3_session_srv_pam_begin(ch->sess) != S3_OK) {
+                        fprintf(stderr, "ssh3-server: pam session denied%s%s\n",
+                                ch->sess->pam_err[0] != '\0' ? ": " : "", ch->sess->pam_err);
+
+                        s3_srv_h3_channel_cancel(ch, "pam session denied");
+                        return;
+                    }
+
+                    if (s3_ssh3_session_srv_exec(ch->sess, s3_srv_session_shell_of(ch),
                                                  &req.u.exec.command) != S3_OK) {
                         fprintf(stderr, "ssh3-server: exec failed\n");
                         break;

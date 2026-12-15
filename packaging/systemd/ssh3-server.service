@@ -18,6 +18,10 @@ Type=exec
 # nothing; the flags, the env table and the drop-in recipes live in
 # ssh3-server(8)
 ExecStart=/usr/sbin/ssh3-server -c /etc/ssh3/cert.pem -k /etc/ssh3/priv.key
+# the instance conffile: the admin overrides (SSH3_LOG_LEVEL,
+# SSH3_USE_PAM, ...) survive the upgrades (the dpkg conffile);
+# the entries ride after the built-ins
+EnvironmentFile=-/etc/ssh3/ssh3-server.env
 Environment=SSH3_LOG_LEVEL=info
 #
 # PRIVILEGE MODELS (P7.3) - pick exactly one:

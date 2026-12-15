@@ -28,8 +28,8 @@ typedef struct s3_ssh3_pam_session_s s3_ssh3_pam_session_t;
  *
  * the sshd shape: the auth stays ours (the pubkey path skips the
  * pam_authenticate), the pam legs are the acct and the session only;
- * the tty sessions carry it (the exec legs keep no pam session, the
- * sshd parity)
+ * the pty and the exec sessions carry it (the exec rides the "ssh"
+ * PAM_TTY kludge of OpenSSH, the utmp slot stays pty-only)
  *
  * the builds without the pam headers (the musl legs, the forced
  * S3_WITH_PAM=OFF) compile to the decline stub - the verdict of the

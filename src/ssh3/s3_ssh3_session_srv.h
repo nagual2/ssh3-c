@@ -142,9 +142,11 @@ void s3_ssh3_session_srv_utmp_end(s3_ssh3_session_srv_t *s);
 
 /*
  * the PAM session registration (the backlogged item 17): the acct +
- * the session open ride the host stack at the pty spawn (the exec
- * legs keep no pam session), the denial refuses the session - the
- * sshd canon; the tty rides the cached slot line
+ * the session open ride the host stack at the spawn - the pty legs
+ * carry the slot line as the tty item, the exec legs the "ssh"
+ * kludge of OpenSSH (the logind store carries every session shape,
+ * the utmp slot stays pty-only); the denial refuses the session -
+ * the sshd canon
  */
 
 s3_int_t s3_ssh3_session_srv_pam_begin(s3_ssh3_session_srv_t *s);

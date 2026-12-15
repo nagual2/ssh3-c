@@ -1766,19 +1766,31 @@ s3_ssh3_session_srv_pam_begin(s3_ssh3_session_srv_t *s)
     char     tty[64];
     size_t   i;
 
-    if (s == NULL || !s->pty || s->utmp_line[0] == '\0' || s->utmp_user[0] == '\0' ||
-        s->pam_session != NULL) {
+    if (s == NULL || s->utmp_user[0] == '\0' || s->pam_session != NULL) {
         return S3_DECLINED;
     }
 
-    for (i = 0; i + 1 < sizeof(tty) && s->utmp_line[i] != '\0'; i++) {
-        tty[i] = s->utmp_line[i];
-    }
+    /*
+     * the tty item of the session: the pty legs ride the slot line,
+     * the exec legs the "ssh" kludge of OpenSSH (the PAM_TTY_KLUDGE -
+     * pam_systemd reads a tty-less session from it as type tty class
+     * user, the logind store carries the exec like the shell)
+     */
 
-    tty[i] = '\0';
+    if (s->pty && s->utmp_line[0] != '\0') {
 
-    if (strncmp(tty, "/dev/", 5) == 0) {
-        memmove(tty, tty + 5, strlen(tty + 5) + 1);
+        for (i = 0; i + 1 < sizeof(tty) && s->utmp_line[i] != '\0'; i++) {
+            tty[i] = s->utmp_line[i];
+        }
+
+        tty[i] = '\0';
+
+        if (strncmp(tty, "/dev/", 5) == 0) {
+            memmove(tty, tty + 5, strlen(tty + 5) + 1);
+        }
+
+    } else {
+        snprintf(tty, sizeof(tty), "ssh");
     }
 
     rc = s3_ssh3_pam_session_start(s->pool, S3_SSH3_PAM_DEFAULT_SERVICE, s->utmp_user, s->utmp_host,

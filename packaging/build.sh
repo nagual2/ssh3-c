@@ -341,6 +341,14 @@ build_deb() {
     # of the daemon (the logind visibility of the w/who tools)
     mkdir -p "$stage/etc/pam.d"
     install -m 0644 "$SCRIPT_DIR/pam.d/ssh3d" "$stage/etc/pam.d/ssh3d"
+    # the env conffile carries the SSH3_USE_PAM=on of the Debian
+    # carrier canon (the openssh package rides UsePAM yes); the
+    # conffile registration keeps the admin edits across the upgrades
+    mkdir -p "$stage/etc/ssh3"
+    install -m 0644 "$SCRIPT_DIR/debian/ssh3-server.env" \
+        "$stage/etc/ssh3/ssh3-server.env"
+    printf '%s\n' /etc/ssh3/ssh3-server.env /etc/pam.d/ssh3d \
+        > "$stage/DEBIAN/conffiles"
     bundle_report
     dpkg-deb --root-owner-group --build "$stage" \
         "$OUT_DIR/ssh3-server-bundle_${debver}_${DEB_ARCH}.deb"
