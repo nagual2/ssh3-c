@@ -1,3 +1,18 @@
+ssh3-c (0.5.28-1) unstable; urgency=medium
+
+  * New upstream release 0.5.28: the PAM session registration rides
+    (the backlogged item 17) - the acct + the session open ride the
+    host libpam at the pty spawn (the forked holder keeps the pam
+    handle and takes the session scope of pam_systemd onto itself -
+    the daemon stays out of the session cgroups), the host policy
+    denial (the expiry, the faillock, the nologin, the GPO) refuses
+    the pty session after our own authentication passed - the sshd
+    UsePAM canon; the logind session carries the w(1)/who(1)/loginctl
+    visibility on the systemd hosts; UsePAM on|off (the default on
+    with the libpam build), the service config /etc/pam.d/ssh3d in
+    the server debs; the build without the pam headers keeps the
+    decline stub
+
 ssh3-c (0.5.27-1) unstable; urgency=medium
 
   * New upstream release 0.5.27: the utmp host record takes the
