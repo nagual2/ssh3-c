@@ -30,6 +30,9 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <security/pam_appl.h>
+#include <security/_pam_types.h>
+
 #define S3_SSH3_PAM_END_GRACE_MS 2000
 
 struct s3_ssh3_pam_session_s {

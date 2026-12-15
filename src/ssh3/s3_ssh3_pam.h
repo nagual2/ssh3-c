@@ -12,6 +12,8 @@
 
 #define S3_SSH3_PAM_DEFAULT_SERVICE "ssh3d"
 
+typedef struct s3_ssh3_pam_session_s s3_ssh3_pam_session_t;
+
 /*
  * the PAM session registration (the backlogged item 17): the acct +
  * the open session steps ride the host libpam the way sshd rides them
