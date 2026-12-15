@@ -32,7 +32,6 @@ test_ssh3_pam(void)
 {
     s3_pool_t             *pool = s3_pam_make_pool();
     s3_ssh3_pam_session_t *h = NULL;
-    char                   err[256];
 
     S3_ASSERT(pool != NULL);
 
@@ -59,6 +58,8 @@ test_ssh3_pam(void)
     s3_ssh3_pam_session_end(NULL);
 
 #if defined(S3_HAVE_PAM)
+
+    char err[256];
 
     /*
      * the missing service config: the pam_start of the glibc succeeds

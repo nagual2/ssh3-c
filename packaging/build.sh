@@ -325,6 +325,10 @@ build_deb() {
         "$stage/usr/lib/systemd/system/ssh3-server.socket"
     install -m 0644 "$SCRIPT_DIR/systemd/ssh3-server.service" \
         "$stage/usr/lib/systemd/system/ssh3-server.service"
+    # the PAM session registration (the item 17): the service config
+    # of the daemon (the logind visibility of the w/who tools)
+    mkdir -p "$stage/etc/pam.d"
+    install -m 0644 "$SCRIPT_DIR/pam.d/ssh3d" "$stage/etc/pam.d/ssh3d"
     bundle_report
     dpkg-deb --root-owner-group --build "$stage" \
         "$OUT_DIR/ssh3-server-bundle_${debver}_${DEB_ARCH}.deb"
@@ -357,6 +361,10 @@ build_deb_server_sys() {
         "$stage/usr/lib/systemd/system/ssh3-server.socket"
     install -m 0644 "$SCRIPT_DIR/systemd/ssh3-server.service" \
         "$stage/usr/lib/systemd/system/ssh3-server.service"
+    # the PAM session registration (the item 17): the service config
+    # of the daemon (the logind visibility of the w/who tools)
+    mkdir -p "$stage/etc/pam.d"
+    install -m 0644 "$SCRIPT_DIR/pam.d/ssh3d" "$stage/etc/pam.d/ssh3d"
     dpkg-deb --root-owner-group --build "$stage" \
         "$OUT_DIR/ssh3-server_${debver}_${DEB_ARCH}.deb"
 }
