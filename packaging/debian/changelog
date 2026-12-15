@@ -1,3 +1,19 @@
+ssh3-c (0.5.29-1) unstable; urgency=medium
+
+  * New upstream release 0.5.29: the Debian carrier canon - the
+    shipped env conffile /etc/ssh3/ssh3-server.env carries
+    SSH3_USE_PAM=on (the openssh package rides UsePAM yes); the env
+    conffile rides both server debs now (the unit reads it through
+    EnvironmentFile) with the dpkg conffile registration (the admin
+    edits survive the upgrades); the pam session registration covers
+    the exec sessions too (the PAM_TTY "ssh" kludge of OpenSSH, the
+    utmp slot stays pty-only), the host policy denial cancels the
+    channel on both legs; the pam linkage is a packaging gate (the CI
+    libpam0g-dev, the Depends libpam0g, the build.sh ensure_pam
+    refuses a stub binary); the verdict of the pam holder carries the
+    timeout (the hanging module declines the session, the daemon
+    never freezes)
+
 ssh3-c (0.5.28-1) unstable; urgency=medium
 
   * New upstream release 0.5.28: the PAM session registration rides

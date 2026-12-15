@@ -22,7 +22,7 @@
 # stub masked it with its own download fields)
 
 PKG_NAME:=ssh3-server
-PKG_VERSION:=0.5.28
+PKG_VERSION:=0.5.29
 PKG_RELEASE:=1
 
 include $(TOPDIR)/rules.mk
