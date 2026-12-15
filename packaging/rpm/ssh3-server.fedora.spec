@@ -25,11 +25,13 @@ BuildRequires:  gcc
 BuildRequires:  cmake
 BuildRequires:  ninja-build
 BuildRequires:  openssl-devel >= 3.5
+BuildRequires:  pam-devel
 BuildRequires:  zlib-devel
 BuildRequires:  libzstd-devel
 BuildRequires:  lz4-devel
 
 Requires:       openssl-libs >= 3.5
+Requires:       pam-libs
 
 %global _description %{expand:
 SSH3 server daemon: the SSH3 protocol carried over HTTP/3 (QUIC),
@@ -67,6 +69,9 @@ install -Dm0755 %{_vpath_builddir}/ssh3-server %{buildroot}%{_sbindir}/ssh3-serv
 install -Dm0755 %{_vpath_builddir}/ssh3 %{buildroot}%{_bindir}/ssh3
 install -Dm0644 packaging/debian/ssh3.1 %{buildroot}%{_mandir}/man1/ssh3.1
 gzip %{buildroot}%{_mandir}/man1/ssh3.1
+# the PAM stack of the daemon (the items 17 + 19): the explicit module
+# lines of the Fedora/RHEL carrier (no Debian common-* includes)
+install -Dm0644 packaging/pam.d/ssh3d.fedora %{buildroot}%{_sysconfdir}/pam.d/ssh3d
 
 %check
 %ctest
@@ -75,6 +80,7 @@ gzip %{buildroot}%{_mandir}/man1/ssh3.1
 %license LICENSE THIRD-PARTY-NOTICES.md
 %doc README.md
 %attr(0755,root,root) %{_sbindir}/ssh3-server
+%config(noreplace) %{_sysconfdir}/pam.d/ssh3d
 
 %files -n ssh3-client
 %license LICENSE

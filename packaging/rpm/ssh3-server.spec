@@ -33,8 +33,10 @@ Source4:        ssh3
 Source5:        ssh3.1.gz
 Source6:        ssh3-cert
 Source7:        ssh3-cert.1.gz
+Source8:        ssh3d.fedora
 
 Requires:       openssl-libs >= 3.5
+Requires:       pam-libs
 Conflicts:      ssh3-go-client
 Conflicts:      ssh3-go-server
 # the rpm spelling of the deb Replaces: the files move under these names
@@ -86,11 +88,17 @@ install -m 0755 %{SOURCE6} %{buildroot}%{_bindir}/ssh3-cert
 mkdir -p %{buildroot}%{_mandir}/man1
 install -m 0644 %{SOURCE5} %{buildroot}%{_mandir}/man1/ssh3.1.gz
 install -m 0644 %{SOURCE7} %{buildroot}%{_mandir}/man1/ssh3-cert.1.gz
+# the PAM stack of the daemon (the items 17 + 19): the explicit
+# module lines of the Fedora/RHEL carrier (the Debian carriers ride
+# the @include common-* shape)
+mkdir -p %{buildroot}%{_sysconfdir}/pam.d
+install -m 0644 %{SOURCE8} %{buildroot}%{_sysconfdir}/pam.d/ssh3d
 
 %files
 %license LICENSE THIRD-PARTY-NOTICES.md
 %doc README.md
 %attr(0755,root,root) %{_sbindir}/ssh3-server
+%config(noreplace) %{_sysconfdir}/pam.d/ssh3d
 
 %files -n ssh3-client
 %license LICENSE-CLIENT

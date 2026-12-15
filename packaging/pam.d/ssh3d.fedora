@@ -1,0 +1,21 @@
+# the PAM stack of the ssh3 server daemon (the items 17 + 19) - the
+# Fedora/RHEL carrier: the explicit module lines (the Debian carriers
+# ride the @include common-* shape at packaging/pam.d/ssh3d, the
+# common-* files do not exist on the Fedora/RHEL systems)
+#
+# the auth leg (the item 19): the system passwords of the Basic
+# method ride pam_authenticate through this stack when the daemon
+# runs with the use-pam on (pam_unix here, sssd/krb5/ad by the site
+# policy); the pubkey/JWT chain stays ours, and with the use-pam off
+# the auth leg is inert
+#
+# the acct + the session steps (the item 17): a denial here refuses
+# the session after our own authentication passed; the loginuid feeds
+# the audit, the systemd hook carries the logind session - the
+# w(1)/who(1)/loginctl visibility
+
+auth       required     pam_unix.so
+account    required     pam_unix.so
+session    required     pam_loginuid.so
+session    required     pam_unix.so
+session    optional     pam_systemd.so

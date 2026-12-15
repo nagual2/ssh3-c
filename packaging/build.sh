@@ -491,8 +491,15 @@ build_rpm() {
     log "building the rpm packages (ssh3-server, ssh3-client)"
     command -v rpmbuild >/dev/null 2>&1 || die "rpmbuild not found (apt-get install rpm)"
     ensure_client
+    # the rpm of a glibc carrier carries the pam-linked daemon (the
+    # items 17 + 19): a stub binary would ship UsePAM semantics the
+    # host stack never answers - the same gate as the deb channels
+    ensure_pam
     local top="$STAGE_ROOT/rpm/rpmbuild"
     mkdir -p "$top/BUILD" "$top/RPMS" "$top/SOURCES" "$top/SPECS" "$top/SRPMS"
+    # the pam stack of the Fedora/RHEL carrier rides the spec as
+    # Source8 (%config(noreplace) /etc/pam.d/ssh3d)
+    install -m 0644 "$SCRIPT_DIR/pam.d/ssh3d.fedora" "$top/SOURCES/ssh3d.fedora"
     install -m 0755 "$BIN" "$top/SOURCES/ssh3-server"
     strip_runpath "$top/SOURCES/ssh3-server"
     install -m 0755 "$CLIENT_BIN" "$top/SOURCES/ssh3"
