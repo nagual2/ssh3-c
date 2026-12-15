@@ -83,6 +83,162 @@ s3_ssh3_pam_available(void)
     return 1;
 }
 
+/*
+ * the conversation of the authenticate: the single
+ * PAM_PROMPT_ECHO_OFF prompt takes the password (the sshd shape of
+ * the password auth), any other prompt is the misconfigured stack -
+ * refuse instead of echoing secrets
+ */
+
+static int
+s3_ssh3_pam_auth_conv(int msgc, const struct pam_message **msg, struct pam_response **resp,
+                      void *appdata)
+{
+    const char          *password = appdata;
+    struct pam_response *r;
+
+    if (msgc != 1 || msg == NULL || msg[0] == NULL ||
+        msg[0]->msg_style != PAM_PROMPT_ECHO_OFF || password == NULL) {
+        return PAM_CONV_ERR;
+    }
+
+    r = calloc(1, sizeof(struct pam_response));
+
+    if (r == NULL) {
+        return PAM_BUF_ERR;
+    }
+
+    r->resp = strdup(password);
+
+    if (r->resp == NULL) {
+        free(r);
+        return PAM_BUF_ERR;
+    }
+
+    *resp = r;
+
+    return PAM_SUCCESS;
+}
+
+s3_int_t
+s3_ssh3_pam_service_present(const char *service)
+{
+    char path[256];
+
+    snprintf(path, sizeof(path), "/etc/pam.d/%s",
+             service != NULL ? service : S3_SSH3_PAM_DEFAULT_SERVICE);
+
+    return access(path, R_OK) == 0 ? 1 : 0;
+}
+
+/*
+ * the authenticate core of the item 19 (the confdir form serves the
+ * stands, NULL rides /etc/pam.d): the empty stack of a missing config
+ * answers no-op success for anything - the service presence gates
+ * before the call, the verdict fails closed when the config vanished
+ * under the running daemon
+ */
+
+static s3_int_t
+s3_ssh3_pam_auth_run(const char *confdir, const char *service, const char *user,
+                     const char *password, char *errbuf, size_t errsz)
+{
+    struct pam_conv conv = {.conv = s3_ssh3_pam_auth_conv, .appdata_ptr = (void *)password};
+    pam_handle_t   *pamh = NULL;
+    char            err[256];
+    int             rc, n;
+
+    if (service == NULL || *service == '\0' || user == NULL || *user == '\0' || password == NULL) {
+        return S3_DECLINED;
+    }
+
+    /* the missing config fails closed: the empty stack of libpam
+     * would accept anything */
+
+    if (confdir != NULL) {
+
+        char path[512];
+
+        snprintf(path, sizeof(path), "%s/%s", confdir, service);
+
+        if (access(path, R_OK) != 0) {
+
+            if (errbuf != NULL && errsz > 0) {
+                snprintf(errbuf, errsz, "the pam service config %s is missing", path);
+            }
+
+            return S3_DECLINED;
+        }
+
+        rc = pam_start_confdir(service, user, &conv, confdir, &pamh);
+
+    } else {
+
+        if (s3_ssh3_pam_service_present(service) != 1) {
+
+            if (errbuf != NULL && errsz > 0) {
+                snprintf(errbuf, errsz, "the pam service config /etc/pam.d/%s is missing",
+                         service);
+            }
+
+            return S3_DECLINED;
+        }
+
+        rc = pam_start(service, user, &conv, &pamh);
+    }
+
+    if (rc != PAM_SUCCESS) {
+        n = snprintf(err, sizeof(err), "pam_start: %s", pam_strerror(NULL, rc));
+
+        if (errbuf != NULL && errsz > 0) {
+            snprintf(errbuf, errsz, "%.*s", (int)n, err);
+        }
+
+        return S3_ERROR;
+    }
+
+    rc = pam_authenticate(pamh, 0);
+
+    if (rc != PAM_SUCCESS) {
+
+        n = snprintf(err, sizeof(err), "%s", pam_strerror(pamh, rc));
+
+        if (errbuf != NULL && errsz > 0) {
+            snprintf(errbuf, errsz, "%.*s", (int)n, err);
+        }
+
+        pam_end(pamh, rc);
+
+        return S3_DECLINED;
+    }
+
+    pam_end(pamh, PAM_SUCCESS);
+
+    return S3_OK;
+}
+
+s3_int_t
+s3_ssh3_pam_authenticate(const char *service, const char *user, const char *password,
+                         char *errbuf, size_t errsz)
+{
+    if (errbuf != NULL && errsz > 0) {
+        errbuf[0] = '\0';
+    }
+
+    return s3_ssh3_pam_auth_run(NULL, service, user, password, errbuf, errsz);
+}
+
+s3_int_t
+s3_ssh3_pam_authenticate_confdir(const char *confdir, const char *service, const char *user,
+                                 const char *password, char *errbuf, size_t errsz)
+{
+    if (errbuf != NULL && errsz > 0) {
+        errbuf[0] = '\0';
+    }
+
+    return s3_ssh3_pam_auth_run(confdir, service, user, password, errbuf, errsz);
+}
+
 /* the NUL-terminated string frame of the verdict pipe */
 
 static int
@@ -585,6 +741,24 @@ s3_int_t
 s3_ssh3_pam_available(void)
 {
     return 0;
+}
+
+/*
+ * the service presence rides the host check on the stub builds too:
+ * the wiring never calls the authenticate without the libpam (the
+ * start gate refuses the use-pam on), the gate of the item 19 asks
+ * the config presence at the startup
+ */
+
+s3_int_t
+s3_ssh3_pam_service_present(const char *service)
+{
+    char path[256];
+
+    snprintf(path, sizeof(path), "/etc/pam.d/%s",
+             service != NULL ? service : S3_SSH3_PAM_DEFAULT_SERVICE);
+
+    return access(path, R_OK) == 0 ? 1 : 0;
 }
 
 #endif

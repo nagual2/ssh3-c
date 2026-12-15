@@ -58,6 +58,38 @@ s3_int_t s3_ssh3_pam_session_start(s3_pool_t *pool, const char *service, const c
 void s3_ssh3_pam_session_end(s3_ssh3_pam_session_t *session);
 
 /*
+ * the authenticate of the Basic system-password leg (the backlogged
+ * item 19): the password rides the PAM_PROMPT_ECHO_OFF conversation
+ * into the host stack (pam_unix, sssd, krb5) - the sshd UsePAM canon
+ * for the passwords; no session legs here (the acct + the session
+ * stay in s3_ssh3_pam_session_start at the spawn), no holder (the
+ * one-shot call rides the same accepted blocking shape as the
+ * session verdict)
+ *
+ * S3_OK when the stack accepts; S3_DECLINED when the stack refuses or
+ * the service config of /etc/pam.d is missing (the empty stack of
+ * libpam answers no-op success for anything - the silent hole, the
+ * missing config fails closed; errbuf carries the pam_strerror or the
+ * missing-config text); S3_ERROR on the pam plumbing failures
+ */
+
+s3_int_t s3_ssh3_pam_authenticate(const char *service, const char *user, const char *password,
+                                  char *errbuf, size_t errsz);
+
+/* the stand/test variant with the explicit config directory (the
+ * pam_start_confdir of libpam), the same verdicts */
+
+s3_int_t s3_ssh3_pam_authenticate_confdir(const char *confdir, const char *service,
+                                          const char *user, const char *password,
+                                          char *errbuf, size_t errsz);
+
+/* 1 when the service config of /etc/pam.d is readable - the startup
+ * gate of the use-pam on (the missing config fails the start before
+ * the first accept-anything verdict) */
+
+s3_int_t s3_ssh3_pam_service_present(const char *service);
+
+/*
  * the pam environment of the open session (the "NAME=VALUE" entries
  * the stack quoted - the XDG_* set of pam_systemd), NULL ends the
  * array; the pool of the start owns the strings

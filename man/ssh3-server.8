@@ -337,8 +337,15 @@ The default is
 shipped config :
 the deployment turns it on once the host stack is vetted; a build
 without the pam headers refuses the on at startup.
-The auth stays ours (the pubkey and the password verdicts skip
-pam_authenticate).
+With the on the system passwords of the Basic method ride
+.Xr pam_authenticate 3
+against the host stack
+.Pq pam_unix, sssd, krb5 - the sshd canon for the passwords ,
+the crypt_r shadow path stays for the use-pam off deployments; the
+service config
+.Pa /etc/pam.d/ssh3d
+is required (the empty stack of a missing config would accept any
+password, the start refuses).
 .It Fl H Ar dir
 SFTP jail directory override (the default resolves from the session
 identity, see

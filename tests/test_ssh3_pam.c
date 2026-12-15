@@ -13,7 +13,10 @@
  */
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #include <s3_core.h>
 #include <s3_ssh3_pam.h>
@@ -61,6 +64,67 @@ test_ssh3_pam(void)
     S3_ASSERT(s3_ssh3_pam_session_scope(NULL)[0] == '\0');
 
 #if defined(S3_HAVE_PAM)
+
+    /*
+     * the authenticate of the item 19: the confdir stacks answer the
+     * permit/deny/missing-config verdicts (the temp dir under /tmp,
+     * the stacks are the one-line files); the password rides the
+     * ECHO_OFF conversation - the permit accepts anything, the deny
+     * refuses with the pam_strerror, the missing config fails closed
+     * instead of the empty-stack no-op accept
+     */
+
+    {
+
+        char dir[128], err[256];
+        char path[192];
+        FILE *f;
+
+        snprintf(dir, sizeof(dir), "/tmp/s3pamtest.%d", (int)getpid());
+
+        mkdir(dir, 0755);
+
+        snprintf(path, sizeof(path), "%s/permit", dir);
+        f = fopen(path, "w");
+        fputs("auth required pam_permit.so\n", f);
+        fclose(f);
+
+        snprintf(path, sizeof(path), "%s/deny", dir);
+        f = fopen(path, "w");
+        fputs("auth required pam_deny.so\n", f);
+        fclose(f);
+
+        S3_ASSERT(s3_ssh3_pam_authenticate_confdir(dir, "permit", "max", "anypass", err,
+                                                   sizeof(err)) == S3_OK);
+
+        S3_ASSERT(s3_ssh3_pam_authenticate_confdir(dir, "deny", "max", "anypass", err,
+                                                   sizeof(err)) == S3_DECLINED);
+        S3_ASSERT(err[0] != '\0');
+
+        /* the wrong password against the real host stack of the
+           runner (the sshd include chain, the pam_unix deny) */
+
+        S3_ASSERT(s3_ssh3_pam_authenticate("sshd", "root", "s3pamtest-wrong-password", err,
+                                           sizeof(err)) == S3_DECLINED);
+        S3_ASSERT(err[0] != '\0');
+
+        /* the missing config fails closed: the empty stack of libpam
+           accepts anything, the module refuses before pam_start */
+
+        S3_ASSERT(s3_ssh3_pam_authenticate_confdir(dir, "no-such-stack", "max", "x", err,
+                                                   sizeof(err)) == S3_DECLINED);
+        S3_ASSERT(err[0] != '\0');
+
+        S3_ASSERT(s3_ssh3_pam_service_present("sshd") == 1);
+        S3_ASSERT(s3_ssh3_pam_service_present("s3pamtest-nonexistent") == 0);
+
+        snprintf(path, sizeof(path), "rm -rf %s", dir);
+
+        if (system(path) != 0) {
+            /* the temp dir rides the /tmp cleanup */
+        }
+    }
+
 
     /*
      * the host policy deny (the deny semantics of the item): the REAL

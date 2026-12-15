@@ -1,16 +1,22 @@
-# the PAM stack of the ssh3 server daemon (the item 17): the session
-# registration of the pty legs - the logind session of pam_systemd
-# carries the w(1)/who(1)/loginctl visibility on the systemd hosts
+# the PAM stack of the ssh3 server daemon (the items 17 + 19)
 #
-# the auth stays ours (the pubkey/JWT chain): the acct + the session
-# steps ride this stack, a denial here refuses the pty session after
-# our own authentication passed - the sshd UsePAM canon
+# the auth leg (the item 19): the system passwords of the Basic
+# method ride pam_authenticate through this stack when the daemon
+# runs with the use-pam on - the sshd UsePAM canon for the passwords
+# (pam_unix here, sssd/krb5/ldap by the site policy); common-auth is
+# the pam-auth-update chain of the Debian carriers
 #
-# the minimal shape of the Debian carrier (the loginuid for the
-# audit, the account policy, the session with the systemd hook); the
-# site-specific rules (faillock, access, sssd) extend the account
+# the pubkey/JWT chain stays ours: pam_authenticate is never called
+# for it, and with the use-pam off the auth leg below is inert
+#
+# the acct + the session steps (the item 17): a denial here refuses
+# the session after our own authentication passed - the sshd UsePAM
+# canon; the loginuid feeds the audit, the systemd hook carries the
+# logind session - the w(1)/who(1)/loginctl visibility on the systemd
+# hosts; the site-specific rules (faillock, access, sssd) extend the
 # stack by the local policy
 
+@include common-auth
 @include common-account
 session required pam_loginuid.so
 @include common-session

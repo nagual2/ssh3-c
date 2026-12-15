@@ -2322,7 +2322,42 @@ s3_srv_h3_basic_verdict(s3_srv_preauth_t *pa)
          * user-enumeration rule of the reference); the unprivileged
          * daemon rides the fail-closed decline of the verifier */
 
-        rc = s3_ssh3_auth_password_system_check(&user, &basic_pass);
+        if (s3_srv_use_pam && s3_ssh3_pam_available()) {
+
+            /*
+             * the standard verifier of the item 19: the password
+             * rides pam_authenticate into the host stack (pam_unix,
+             * sssd, krb5) - the sshd UsePAM canon for the passwords;
+             * the crypt_r path of 8.2 stays for the use-pam off
+             * deployments, the invented names book nothing (the
+             * user_known check below keeps the anti-enumeration rule)
+             */
+
+            char uname[256], upass[512], perr[256];
+
+            if (user.len > 0 && user.len < sizeof(uname) && basic_pass.len < sizeof(upass)) {
+
+                memcpy(uname, user.data, user.len);
+                uname[user.len] = '\0';
+
+                memcpy(upass, basic_pass.data, basic_pass.len);
+                upass[basic_pass.len] = '\0';
+
+                rc = s3_ssh3_pam_authenticate(S3_SSH3_PAM_DEFAULT_SERVICE, uname, upass, perr,
+                                              sizeof(perr));
+
+                if (rc != S3_OK) {
+                    fprintf(stderr, "ssh3-server: basic auth: pam denied user=%s%s%s\n", uname,
+                            perr[0] != '\0' ? ": " : "", perr);
+                }
+
+            } else {
+                rc = S3_DECLINED;
+            }
+
+        } else {
+            rc = s3_ssh3_auth_password_system_check(&user, &basic_pass);
+        }
 
         if (rc == S3_DECLINED && s3_ssh3_auth_system_user_known(&user) == S3_OK) {
             known = 1;
@@ -8972,6 +9007,22 @@ main(int argc, char **argv)
 
     if (s3_srv_use_pam && !s3_ssh3_pam_available()) {
         fprintf(stderr, "ssh3-server: --use-pam requires the build with the pam headers\n");
+        return 1;
+    }
+
+    /*
+     * the item 19 gate: with the use-pam on the system passwords ride
+     * pam_authenticate against the service config - the missing file
+     * turns the empty libpam stack into the no-op accept (any
+     * password passes), the start refuses before the first one; the
+     * password_system off keeps the stack out of the auth, the start
+     * rides (the session registration alone is no hole)
+     */
+
+    if (s3_srv_use_pam && s3_srv_password_system &&
+        !s3_ssh3_pam_service_present(S3_SSH3_PAM_DEFAULT_SERVICE)) {
+        fprintf(stderr, "ssh3-server: --use-pam requires the service config"
+                        " /etc/pam.d/ssh3d (the system passwords ride it)\n");
         return 1;
     }
 

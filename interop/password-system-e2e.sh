@@ -406,6 +406,75 @@ else
     fi
 fi
 
+stop_server
+
+echo "== stage 6: the UsePAM canon - the system password rides pam_authenticate"
+
+# the item 19 leg: the daemon with the use-pam on verifies the
+# system password through the host stack (pam_authenticate against
+# the service config /etc/pam.d/ssh3d with the common-auth include) -
+# the sshd UsePAM canon for the passwords. the stand writes its own
+# ssh3d config (the real one of the host rides the backup/restore
+# around the stage)
+
+sudo -n cp /etc/pam.d/ssh3d "$WORK/ssh3d.backup" 2>/dev/null || true
+
+printf '@include common-auth\n@include common-account\nsession required pam_loginuid.so\n@include common-session\n' \
+    > "$WORK/ssh3d.gen"
+
+sudo -n cp "$WORK/ssh3d.gen" /etc/pam.d/ssh3d
+
+start_server "$WORK/srv7.log" --use-pam on --max-password-failures 50
+
+if run_client "$WORK/leg8.log" "$S3BENCH_PW" \
+    'test "$(whoami)" = '"$S3BENCH"' && printf SSH3_AGENT_PROBE_OK'; then
+    if grep -q "INTEROP-EXEC-OK exit=0" "$WORK/leg8.log"; then
+        pass "the pam_authenticate accepted the system password (exec as s3bench)"
+    else
+        fail "the exec marker missing: $(tail -3 "$WORK/leg8.log")"
+    fi
+else
+    fail "the pam_authenticate refused the correct password: $(tail -3 "$WORK/leg8.log")"
+fi
+
+if run_client "$WORK/leg9.log" "wrong-pw" "whoami"; then
+    fail "the pam_authenticate accepted the wrong password"
+else
+    if grep -q "INTEROP-H3-STATUS 401" "$WORK/leg9.log"; then
+        pass "the wrong password answers 401 through the pam deny"
+    else
+        fail "no 401 on the pam deny: $(tail -3 "$WORK/leg9.log")"
+    fi
+fi
+
+stop_server
+
+echo "== stage 7: the missing service config refuses the start"
+
+# the empty stack of a missing config answers no-op success for
+# anything - the start gate refuses before the first verdict
+
+sudo -n mv /etc/pam.d/ssh3d /etc/pam.d/ssh3d.moved
+
+(
+    exec "$BIN" --use-pam on --max-password-failures 50 \
+        > "$WORK/srv8.log" 2>&1 < /dev/null
+) &
+SRVPID=$!
+sleep 2
+wait "$SRVPID" 2>/dev/null
+
+if grep -q "requires the service config /etc/pam.d/ssh3d" "$WORK/srv8.log"; then
+    pass "the missing ssh3d config refuses the start (the empty-stack hole)"
+else
+    fail "the start gate missed the missing config: $(tail -3 "$WORK/srv8.log")"
+fi
+
+sudo -n mv /etc/pam.d/ssh3d.moved /etc/pam.d/ssh3d
+
+if [ -f "$WORK/ssh3d.backup" ]; then
+    sudo -n cp "$WORK/ssh3d.backup" /etc/pam.d/ssh3d
+fi
 
 if [ "$FAILURES" -eq 0 ]; then
     echo "PASSWORD-SYSTEM-E2E OK"
