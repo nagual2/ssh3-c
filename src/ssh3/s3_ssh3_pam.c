@@ -762,4 +762,42 @@ s3_ssh3_pam_service_present(const char *service)
     return access(path, R_OK) == 0 ? 1 : 0;
 }
 
+/*
+ * the uniform API surface across the builds: the wiring may call the
+ * authenticate from any TU, the stub keeps the symbol with the same
+ * fail-closed decline the session stub rides (the availability gate
+ * keeps the real calls away at the runtime)
+ */
+
+s3_int_t
+s3_ssh3_pam_authenticate(const char *service, const char *user, const char *password,
+                         char *errbuf, size_t errsz)
+{
+    (void)service;
+    (void)user;
+    (void)password;
+
+    if (errbuf != NULL && errsz > 0) {
+        snprintf(errbuf, errsz, "the build carries no pam support");
+    }
+
+    return S3_DECLINED;
+}
+
+s3_int_t
+s3_ssh3_pam_authenticate_confdir(const char *confdir, const char *service, const char *user,
+                                 const char *password, char *errbuf, size_t errsz)
+{
+    (void)confdir;
+    (void)service;
+    (void)user;
+    (void)password;
+
+    if (errbuf != NULL && errsz > 0) {
+        snprintf(errbuf, errsz, "the build carries no pam support");
+    }
+
+    return S3_DECLINED;
+}
+
 #endif

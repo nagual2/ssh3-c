@@ -26,6 +26,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # libpam0g-dev wires the PAM branch into the instrumented build
+      # (the pam tests ride the real host stack, the ubuntu runner
+      # carries /etc/pam.d/sshd)
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libpam0g-dev
+
       # the pinned openssl of the line: the same source and prefix as
       # the build-release jobs (the library itself stays
       # non-instrumented - it is the dependency, the report filters

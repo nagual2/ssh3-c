@@ -33,7 +33,7 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y ninja-build clang-18
+          sudo apt-get install -y ninja-build clang-18 libpam0g-dev
 
       - name: Cache OpenSSL 3.5.9 (native)
         id: openssl
