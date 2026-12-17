@@ -115,7 +115,11 @@ test_ssh3_pam(void)
                                                    sizeof(err)) == S3_DECLINED);
         S3_ASSERT(err[0] != '\0');
 
-        S3_ASSERT(s3_ssh3_pam_service_present("sshd") == 1);
+        /* the host ships the libpam fallback config on every carrier
+           (Debian/Ubuntu/Fedora/Alpine alike) - the one service the
+           presence gate may rely on without the openssh assumptions */
+
+        S3_ASSERT(s3_ssh3_pam_service_present("other") == 1);
         S3_ASSERT(s3_ssh3_pam_service_present("s3pamtest-nonexistent") == 0);
 
         snprintf(path, sizeof(path), "rm -rf %s", dir);

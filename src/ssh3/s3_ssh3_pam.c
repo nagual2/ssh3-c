@@ -688,6 +688,7 @@ s3_ssh3_pam_session_scope(const s3_ssh3_pam_session_t *session)
 #include <s3_ssh3_pam.h>
 
 #include <stdio.h>
+#include <unistd.h>
 
 s3_int_t
 s3_ssh3_pam_session_start(s3_pool_t *pool, const char *service, const char *user, const char *host,
