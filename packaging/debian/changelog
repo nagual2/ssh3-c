@@ -1,3 +1,20 @@
+ssh3-c (0.5.30-1) unstable; urgency=medium
+
+  * New upstream release 0.5.30: the utmp session accounting rides
+    the item 18 decisions - the two-tier startup diagnostics (the
+    host without the utmp infrastructure stays silent - the expected
+    norm of the systemd builds without utmp and the musl legs; the
+    present-but-unwritable databases warn as the real
+    misconfiguration) and the explicit --utmp on|off switch
+    (SSH3_UTMP env) - the off keeps the probes, the writes and the
+    startup diagnostics away entirely; the item 19 system passwords
+    ride pam_authenticate with the use-pam on (the host stack
+    answers, the crypt_r path stays for the use-pam off), the
+    missing service config refuses the start (the empty libpam
+    stack would accept any password); the Fedora/RHEL rpm carries
+    the pam stack (the explicit ssh3d.fedora config, the
+    pam-devel/pam-libs wiring, the ensure_pam gate)
+
 ssh3-c (0.5.29-1) unstable; urgency=medium
 
   * New upstream release 0.5.29: the Debian carrier canon - the
