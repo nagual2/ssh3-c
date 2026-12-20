@@ -277,6 +277,41 @@ test_ssh3_utmp(void)
 
     s3_utmp_drop_paths();
 
+    /* the host classification of the item 18: the fixture files
+       exist - the infrastructure present; the absent pair - the
+       utmp-less shape (the systemd builds without utmp, the musl
+       legs) */
+
+    s3_utmp_make_paths();
+
+    S3_ASSERT(s3_ssh3_utmp_infra_present() == S3_OK);
+
+    s3_ssh3_utmp_paths("/nonexistent-ssh3-utmp-dir/utmp", "/nonexistent-ssh3-utmp-dir/wtmp");
+
+    S3_ASSERT(s3_ssh3_utmp_infra_present() == S3_DECLINED);
+
+    s3_utmp_make_paths();
+
+    /* the run-time switch of the item 18: the off skips the probes
+       and the writes entirely (the explicit admin knob), the on
+       restores the round-trip */
+
+    s3_ssh3_utmp_enabled(0);
+
+    S3_ASSERT(s3_ssh3_utmp_login("max", "/dev/pts/9", 4244, "192.0.2.10") == S3_DECLINED);
+    S3_ASSERT(s3_ssh3_utmp_logout("pts/9", 4244) == S3_DECLINED);
+    S3_ASSERT(s3_ssh3_utmp_sweep() == S3_DECLINED);
+
+    n = s3_utmp_count(s_wtmp_path);
+
+    S3_ASSERT(s3_ssh3_utmp_login("max", "/dev/pts/9", 4245, "192.0.2.10") == S3_DECLINED);
+    S3_ASSERT(s3_utmp_count(s_wtmp_path) == n);
+
+    s3_ssh3_utmp_enabled(1);
+
+    S3_ASSERT(s3_ssh3_utmp_login("max", "/dev/pts/9", 4246, "192.0.2.10") == S3_OK);
+    S3_ASSERT(s3_ssh3_utmp_logout("pts/9", 4246) == S3_OK);
+
     return s3_test_failures;
 
 #endif /* the glibc runner */

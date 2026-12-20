@@ -29,6 +29,7 @@
 #include <signal.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/stat.h>
 
 #include <sys/time.h>
 #include <unistd.h>
@@ -40,6 +41,18 @@
 
 static char s3_utmp_db_file[1024];
 static char s3_utmp_wt_file[1024];
+
+/* the run-time switch of the accounting (the item 18): the default
+ * rides on, the admin knob turns the probes, the writes and the
+ * startup sweep off on the hosts where the accounting is known dead */
+
+static unsigned s3_utmp_on = 1;
+
+void
+s3_ssh3_utmp_enabled(unsigned on)
+{
+    s3_utmp_on = on;
+}
 
 static const char *
 s3_utmp_db_path(void)
@@ -159,6 +172,13 @@ s3_ssh3_utmp_login(const char *user, const char *tty_name, int pid, const char *
     char         line[sizeof(u.ut_line)];
     const char  *db, *wt;
 
+    /* the run-time switch of the item 18 rides first: the off keeps
+     * the probes, the writes and the warn away entirely */
+
+    if (!s3_utmp_on) {
+        return S3_DECLINED;
+    }
+
     if (user == NULL || *user == '\0' || tty_name == NULL || *tty_name == '\0' || pid <= 0) {
         return S3_DECLINED;
     }
@@ -200,6 +220,10 @@ s3_ssh3_utmp_logout(const char *tty_line, int pid)
     struct timeval tv;
     char           line[sizeof(probe.ut_line)];
     const char    *db, *wt;
+
+    if (!s3_utmp_on) {
+        return S3_DECLINED;
+    }
 
     (void)pid;
 
@@ -273,6 +297,10 @@ s3_ssh3_utmp_sweep(void)
     struct timeval tv;
     const char    *db, *wt;
     int            n = 0, i, cleaned = 0;
+
+    if (!s3_utmp_on) {
+        return S3_DECLINED;
+    }
 
     db = s3_utmp_db_path();
     wt = s3_utmp_wt_path();
@@ -368,6 +396,23 @@ s3_ssh3_utmp_paths(const char *utmp, const char *wtmp)
     }
 }
 
+s3_int_t
+s3_ssh3_utmp_infra_present(void)
+{
+    struct stat st;
+
+    /* the infrastructure is present when either database file exists
+     * on the host: the write path may work there (the writable or the
+     * group fix rides), the absent both - the utmp-less shape (the
+     * systemd builds without utmp, the musl legs) */
+
+    if (stat(s3_utmp_db_path(), &st) == 0 || stat(s3_utmp_wt_path(), &st) == 0) {
+        return S3_OK;
+    }
+
+    return S3_DECLINED;
+}
+
 #else /* the non-glibc legs: the honest decline stub */
 
 s3_int_t
@@ -401,6 +446,18 @@ s3_ssh3_utmp_paths(const char *utmp, const char *wtmp)
 {
     (void)utmp;
     (void)wtmp;
+}
+
+s3_int_t
+s3_ssh3_utmp_infra_present(void)
+{
+    return S3_DECLINED;
+}
+
+void
+s3_ssh3_utmp_enabled(unsigned on)
+{
+    (void)on;
 }
 
 #endif

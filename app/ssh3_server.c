@@ -196,6 +196,7 @@ static unsigned    s3_srv_password_enabled = 1;
  * refuses the start
  */
 static unsigned s3_srv_use_pam;
+static unsigned s3_srv_utmp = 1;
 
 /*
  * the client certificates of the server (the phase 3, PLAN.md 14):
@@ -8359,6 +8360,7 @@ s3_srv_usage(FILE *out, const char *prog)
             "      SSH3_SFTP_JAIL=chroot|lexical (the --sftp-jail flag overrides),\n"
             "      SSH3_PASSWORD_SYSTEM=on|off (the --password-system default),\n"
             "      SSH3_USE_PAM=on|off (the --use-pam default),\n"
+            "      SSH3_UTMP=on|off (the --utmp default),\n"
             "      SSH3C_PROTO=1 adds the runner protocol markers to stdout;\n"
             "      LISTEN_PID/LISTEN_FDS switch to systemd socket activation,"
             " the passed UDP\n"
@@ -8455,22 +8457,6 @@ main(int argc, char **argv)
     }
 
     s3_ssh3_session_park_setup(s3_srv_parked_max, s3_srv_park_seconds);
-
-    /*
-     * the session accounting of the backlogged item 16: the dead-pid
-     * tails of a crashed predecessor flip before the serving starts
-     */
-
-    rc = s3_ssh3_utmp_sweep();
-
-    if (rc == S3_DECLINED) {
-        s3_log_error(S3_LOG_WARN, &s3_srv_log, 0,
-                     "utmp not writable, the session accounting stays off");
-
-    } else if (rc > 0) {
-        s3_log_error(S3_LOG_INFO, &s3_srv_log, 0, "utmp sweep cleaned %i stale session records",
-                     (int)rc);
-    }
 
     /*
      * the DoS guard knobs of the reference (server_auth/dos_guard.go):
@@ -8674,6 +8660,27 @@ main(int argc, char **argv)
     }
 
     /*
+     * the utmp session accounting default (the item 18): the same
+     * ParseBool forms, the explicit --utmp on|off overrides it either
+     * way; the off keeps the probes, the writes and the startup
+     * diagnostics away entirely (the hosts where the accounting is
+     * known dead)
+     */
+
+    {
+        const char *env = getenv("SSH3_UTMP");
+        unsigned    v;
+
+        if (env != NULL && s3_srv_parse_bool(env, &v) == S3_OK) {
+            s3_srv_utmp = v;
+
+        } else if (env != NULL) {
+            s3_log_error(S3_LOG_WARN, &s3_srv_log, 0,
+                         "invalid SSH3_UTMP \"%s\", keeping the default", env);
+        }
+    }
+
+    /*
      * the OIDC options and the ssh3 routes ride the long form (the
      * daemon keeps the names of the reference), the pre-scan pulls
      * them out of argv before the short getopt loop
@@ -8790,6 +8797,27 @@ main(int argc, char **argv)
 
                 } else if (s3_srv_parse_bool(argv[n + 1], &v) == S3_OK) {
                     s3_srv_use_pam = v;
+                    value = argv[n + 1];
+                }
+
+            } else if (strcmp(argv[n], "--utmp") == 0) {
+
+                /*
+                 * the utmp session accounting (the item 18), the same
+                 * mirror shape: the bare flag is the explicit on, the
+                 * value form carries the verdict; the off keeps the
+                 * probes, the writes and the startup diagnostics away
+                 */
+
+                unsigned v;
+
+                if (n + 1 >= argc || argv[n + 1][0] == '-') {
+
+                    s3_srv_utmp = 1;
+                    drop = 1;
+
+                } else if (s3_srv_parse_bool(argv[n + 1], &v) == S3_OK) {
+                    s3_srv_utmp = v;
                     value = argv[n + 1];
                 }
 
@@ -9024,6 +9052,46 @@ main(int argc, char **argv)
         fprintf(stderr, "ssh3-server: --use-pam requires the service config"
                         " /etc/pam.d/ssh3d (the system passwords ride it)\n");
         return 1;
+    }
+
+    /*
+     * the session accounting of the backlogged item 16: the dead-pid
+     * tails of a crashed predecessor flip before the serving starts.
+     * the two-tier diagnostics of the item 18: the host without the
+     * utmp infrastructure (the systemd builds without the utmp, the
+     * musl legs) is the expected norm - the accounting stays off
+     * silently (the logind sessions ride the pam stack); the present
+     * but unwritable databases are the real misconfiguration - the
+     * warn stays.  the block rides after the pre-scan: the flag and
+     * the env default parse above it, the position before the parse
+     * saw only the built-in default (the off run printed the sweep
+     * diagnostics)
+     */
+
+    s3_ssh3_utmp_enabled(s3_srv_utmp);
+
+    if (!s3_srv_utmp) {
+
+        s3_log_error(S3_LOG_INFO, &s3_srv_log, 0, "utmp session accounting off (--utmp off)");
+
+    } else if (s3_ssh3_utmp_infra_present() != S3_OK) {
+
+        s3_log_error(S3_LOG_INFO, &s3_srv_log, 0,
+                     "no utmp infrastructure on this host, the session accounting stays"
+                     " off (the logind sessions ride the pam stack)");
+
+    } else {
+
+        rc = s3_ssh3_utmp_sweep();
+
+        if (rc == S3_DECLINED) {
+            s3_log_error(S3_LOG_WARN, &s3_srv_log, 0,
+                         "utmp not writable, the session accounting stays off");
+
+        } else if (rc > 0) {
+            s3_log_error(S3_LOG_INFO, &s3_srv_log, 0, "utmp sweep cleaned %i stale session records",
+                         (int)rc);
+        }
     }
 
     while ((opt = getopt(argc, argv, "l:c:k:h:A:d:i:L:P:H:K:3p:o:vV")) != -1) {

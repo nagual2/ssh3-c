@@ -23,6 +23,7 @@
 .Op Fl -enable-password-login Op Cm on | off
 .Op Fl -password-system Cm on | off
 .Op Fl -use-pam Op Cm on | off
+.Op Fl -utmp Op Cm on | off
 .Op Fl -oidc-issuer Ar url
 .Op Fl -oidc-audience Ar id
 .Op Fl -oidc-jwks-ttl Ar seconds
@@ -346,6 +347,25 @@ service config
 .Pa /etc/pam.d/ssh3d
 is required (the empty stack of a missing config would accept any
 password, the start refuses).
+.It Fl -utmp Op Cm on | off
+The utmp/wtmp session accounting of the pty sessions
+.Pq the USER_PROCESS/DEAD_PROCESS records of w(1)/who(1)/last(1) :
+on keeps the probes, the writes and the startup sweep; off skips
+them entirely
+.Pq the hosts where the accounting is known dead .
+The bare flag is the explicit on, the value form carries the verdict
+.Pq the ParseBool shapes ;
+the env default
+.Ev SSH3_UTMP
+rides the same way.
+On the hosts without the utmp infrastructure
+.Pq the systemd builds without utmp, the musl legs
+the accounting stays off silently
+.Pq the two-tier diagnostics: the misconfiguration warn rides only
+the present-but-unwritable databases ,
+the logind sessions of
+.Fl -use-pam
+carry the visibility there.
 .It Fl H Ar dir
 SFTP jail directory override (the default resolves from the session
 identity, see
@@ -618,6 +638,13 @@ wire the verifier,
 close it), the explicit
 .Fl -password-system Cm on | off
 overrides it (the env default for systemd EnvironmentFile installs).
+.It Ev SSH3_UTMP
+The ParseBool default of
+.Fl -utmp
+.Pf ( Li 1 ,
+.Li true ,
+.Li t
+keep the utmp/wtmp session accounting wired,
 .It Ev SSH3_USE_PAM
 The ParseBool default of
 .Fl -use-pam

@@ -52,4 +52,27 @@ s3_int_t s3_ssh3_utmp_sweep(void);
 
 void s3_ssh3_utmp_paths(const char *utmp, const char *wtmp);
 
+/*
+ * the host classification of the accounting (the backlogged item 18):
+ * the infrastructure is present when at least one of the two database
+ * files exists on the host - the write path may work; the absent
+ * shape (both files missing: the systemd builds without the utmp
+ * infrastructure, the musl legs) is the expected norm of the host,
+ * not a misconfiguration
+ *
+ * S3_OK when the infrastructure is present; S3_DECLINED when both
+ * files are absent
+ */
+
+s3_int_t s3_ssh3_utmp_infra_present(void);
+
+/*
+ * the run-time switch of the accounting (the item 18): off skips the
+ * probes, the writes and the startup sweep entirely - the explicit
+ * admin knob (--utmp on|off / SSH3_UTMP) for the hosts where the
+ * accounting is known dead; the default rides on
+ */
+
+void s3_ssh3_utmp_enabled(unsigned on);
+
 #endif /* _S3_SSH3_UTMP_H_INCLUDED_ */

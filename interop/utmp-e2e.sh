@@ -9,6 +9,12 @@
 #      and the peer address, the logout rewrites the slot and the
 #      wtmp keeps both records
 #   3. the exec leg without a pty leaves no record (the sshd parity)
+#   4. the --utmp off control: the accounting stays silent - no
+#      record, the startup carries the off line
+#   5. the absent infrastructure (both database files missing, the
+#      systemd builds without the utmp): the startup stays silent -
+#      the two-tier diagnostics of the item 18 (the misconfiguration
+#      warn rides only the present-but-unwritable shape)
 #
 # the verdicts: UTMP-E2E OK / FAILED
 #
@@ -132,13 +138,24 @@ mkdir -p "$WORK/home/.ssh3"
 
 S_PID=
 
-start_srv() {
-    S_P=$((49600 + ($$ % 400)))
+# the daemon port, the paths, the log name and the extra flags ride
+# the globals (the function must not run in the $( ) subshell: the
+# SRVPIDS bookkeeping would land in the subshell and the cleanup
+# would kill nothing - the leak shape the pam e2e caught)
 
-    setsid nohup env SSH3C_PROTO=1 \
-        S3_UTMP_PATH="$WORK/utmp" S3_WTMP_PATH="$WORK/wtmp" \
-        "$BIN" -3 -l "127.0.0.1:$S_P" -c "$WORK/cert.pem" -k "$WORK/key.pem" \
-        -K "$WORK/authorized_keys" > "$S_LOG" 2>&1 < /dev/null &
+SRV_PORT=0
+U_PATH="$WORK/utmp"
+W_PATH="$WORK/wtmp"
+S_LOG_NAME="srv.log"
+SRV_FLAGS=
+
+start_srv() {
+    SRV_PORT=$((49600 + ($$ % 400)))
+
+    nohup env SSH3C_PROTO=1 \
+        S3_UTMP_PATH="$U_PATH" S3_WTMP_PATH="$W_PATH" \
+        "$BIN" -3 -l "127.0.0.1:$SRV_PORT" -c "$WORK/cert.pem" -k "$WORK/key.pem" \
+        -K "$WORK/authorized_keys" $SRV_FLAGS > "$WORK/$S_LOG_NAME" 2>&1 < /dev/null &
     S_PID=$!
     SRVPIDS="$SRVPIDS $S_PID"
 
@@ -146,8 +163,7 @@ start_srv() {
 
     while [ "$S_J" -lt 50 ]; do
 
-        if grep -q INTEROP-LISTEN "$S_LOG" 2>/dev/null; then
-            grep -oE 'port=[0-9]+' "$S_LOG" | head -1 | cut -d= -f2
+        if grep -q INTEROP-LISTEN "$WORK/$S_LOG_NAME" 2>/dev/null; then
             return 0
         fi
 
@@ -158,7 +174,9 @@ start_srv() {
     return 1
 }
 
-PORT=$(start_srv) || die "the daemon did not start"
+start_srv || die "the daemon did not start"
+
+PORT=$SRV_PORT
 
 printf '%s x509-certificate %s\n' "127.0.0.1:$PORT/ssh3-term" \
     "$(openssl x509 -in "$WORK/cert.pem" -outform DER | base64 -w0)" \
@@ -290,6 +308,84 @@ if [ "$LIVE_N" -eq 0 ]; then
     pass "the exec leg left no USER_PROCESS record"
 else
     fail "the exec leg wrote a record ($LIVE_N live)"
+fi
+
+stop_server() {
+    sudo -n kill -TERM "$1" >/dev/null 2>&1
+    wait "$1" 2>/dev/null
+}
+
+echo "== leg 4: the --utmp off control keeps the accounting silent"
+
+U_PATH="$WORK/utmp"
+W_PATH="$WORK/wtmp"
+S_LOG_NAME="srv4.log"
+SRV_FLAGS="--utmp off"
+
+stop_daemon() {
+    kill -TERM "$S_PID" >/dev/null 2>&1
+    wait "$S_PID" 2>/dev/null
+}
+
+stop_daemon
+start_srv || die "the leg-4 daemon did not start"
+
+if grep -q "utmp session accounting off (--utmp off)" "$WORK/srv4.log"; then
+    pass "the startup carries the --utmp off line"
+else
+    fail "no --utmp off startup line: $(tail -2 "$WORK/srv4.log")"
+fi
+
+echo 'exit' | HOME="$WORK/home" timeout -k 5 30 \
+    script -qec "$BUILD/ssh3 -i $WORK/priv.pem client@127.0.0.1:$SRV_PORT/ssh3-term" \
+    /dev/null > /dev/null 2>&1
+
+sleep 1
+
+OFF_N=$(python3 - "$WORK/utmp" <<'PYEOF'
+import struct
+import sys
+
+FMT = "<h 2x i 32s 4s 32s 256s h h i i i 4i 20x"
+
+blob = open(sys.argv[1], "rb").read()
+
+n = 0
+
+for off in range(0, len(blob) - len(blob) % 384, 384):
+    if struct.unpack_from(FMT, blob, off)[0] == 7:
+        n += 1
+
+print(n)
+PYEOF
+)
+
+if [ "$OFF_N" -eq 0 ]; then
+    pass "the --utmp off session left no USER_PROCESS record"
+else
+    fail "the --utmp off session wrote a record ($OFF_N live)"
+fi
+
+echo "== leg 5: the absent infrastructure stays silent (the item 18 two-tier)"
+
+U_PATH="$WORK/absent/utmp"
+W_PATH="$WORK/absent/wtmp"
+S_LOG_NAME="srv5.log"
+SRV_FLAGS=
+
+stop_daemon
+start_srv || die "the leg-5 daemon did not start"
+
+if grep -q "no utmp infrastructure on this host" "$WORK/srv5.log"; then
+    pass "the absent infrastructure rides the silent info line"
+else
+    fail "no absent-infrastructure line: $(tail -2 "$WORK/srv5.log")"
+fi
+
+if grep -q "utmp not writable" "$WORK/srv5.log"; then
+    fail "the misconfiguration warn fired on the absent infrastructure"
+else
+    pass "no misconfiguration warn on the absent infrastructure"
 fi
 
 echo
