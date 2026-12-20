@@ -15,6 +15,7 @@
 
 #include <s3_core.h>
 #include <s3_ssh3_session_park.h>
+#include <s3_ssh3_session_srv.h>
 
 #include <stdio.h>
 #include <signal.h>
@@ -133,6 +134,15 @@ s3_park_kill_locked(s3_ssh3_session_park_t *p)
             (void)kill((pid_t)s->pid, SIGKILL);
             (void)waitpid((pid_t)s->pid, NULL, 0);
         }
+
+        /*
+         * the fd close of the killed parking (the PASS-7 P7S-08
+         * finding): the pty master and the pipe ends stayed open on
+         * every kill - the reap funnel closed them, the park funnel
+         * rides the same close after the reaping
+         */
+
+        s3_ssh3_session_srv_close_fds(s);
     }
 
     if (p->sess_pool != NULL) {

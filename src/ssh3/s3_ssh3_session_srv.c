@@ -495,10 +495,12 @@ s3_ssh3_session_envp(s3_ssh3_session_srv_t *s, char **envp, size_t cap)
     return envp;
 }
 
-/* closes every parent-side fd once, the pty fds may alias each other */
+/* closes every parent-side fd once, the pty fds may alias each other
+ * (the public form rides the park-kill funnel - the PASS-7 P7S-08
+ * finding: the killed parking leaked the fds on every kill) */
 
-static void
-s3_ssh3_session_close_fds(s3_ssh3_session_srv_t *s)
+void
+s3_ssh3_session_srv_close_fds(s3_ssh3_session_srv_t *s)
 {
     int in = s->stdin_fd, out = s->stdout_fd, err = s->stderr_fd, master = s->pty_master;
 
@@ -1694,7 +1696,7 @@ s3_ssh3_session_srv_reap(s3_ssh3_session_srv_t *s, uint64_t *exit_status, s3_str
 
     /* the parent-side fds die with the verdict, no leaks */
 
-    s3_ssh3_session_close_fds(s);
+    s3_ssh3_session_srv_close_fds(s);
 
     s->pid = 0;
     s->exited = 1;

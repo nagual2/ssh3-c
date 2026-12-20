@@ -470,6 +470,9 @@ s3_https_connect(const char *host, const char *port, unsigned tls, const char *c
         if (SSL_CTX_set1_groups_list(ctx, "X25519:P-256:P-384") != 1) {
             SSL_CTX_free(ctx);
 
+            s3_https_close(fd);
+            fd = -1;
+
             if (gai != NULL) {
                 freeaddrinfo(gai);
             }
@@ -567,6 +570,30 @@ s3_https_connect(const char *host, const char *port, unsigned tls, const char *c
                 }
 
                 BIO_set_ssl(bio, ssl, BIO_CLOSE);
+
+                /*
+                 * the fd ownership of the successful dial (P6S-36):
+                 * SSL_set_fd never closes the socket (the SSL's
+                 * internal rbio/wbio ride NOCLOSE), the plain success
+                 * return leaked the fd on every https-dial - the
+                 * socket BIO with BIO_CLOSE rides under the ssl BIO,
+                 * BIO_free_all at the response end closes the chain
+                 * (the ssl first, the fd with it)
+                 */
+
+                {
+                    BIO *sbio = BIO_new_socket(fd, BIO_CLOSE);
+
+                    if (sbio == NULL) {
+                        BIO_free(bio);
+                        SSL_CTX_free(ctx);
+                        s3_https_close(fd);
+                        fd = -1;
+                        continue;
+                    }
+
+                    BIO_push(bio, sbio);
+                }
 
                 if (gai != NULL) {
                     freeaddrinfo(gai);

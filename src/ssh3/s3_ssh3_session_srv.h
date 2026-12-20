@@ -230,6 +230,16 @@ s3_int_t s3_ssh3_session_srv_window_change(s3_ssh3_session_srv_t *s, uint64_t wi
 s3_int_t s3_ssh3_session_srv_signal(s3_ssh3_session_srv_t *s, const s3_str_t *name);
 
 /*
+ * closes every parent-side fd of the session once (the pty fds may
+ * alias each other, the fields land at
+ * S3_SSH3_SESSION_INVALID_FD); the park-kill funnel rides it (the
+ * PASS-7 P7S-08 finding: the killed parking leaked the pty/pipe fds
+ * on every kill)
+ */
+
+void s3_ssh3_session_srv_close_fds(s3_ssh3_session_srv_t *s);
+
+/*
  * the data path: input goes to the process stdin (OPEN only, the pty
  * master when a pty is set), close_input closes it (the FIN of the
  * peer); output reads one chunk from the pty master, stdout or
