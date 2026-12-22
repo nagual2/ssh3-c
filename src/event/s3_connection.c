@@ -131,6 +131,13 @@ s3_close_connection(s3_connection_t *c)
 
     c->fd = -1;
 
+    /* the timer audit rides before the socket close and the pool
+     * teardown (P6S-49): the dump walks the events of the connection
+     * pool and reads c->shared - after the destroy both are the
+     * freed memory, the S3_TIMER_DUMP log carried the garbage */
+
+    s3_event_timer_close_audit(c, fd);
+
 #if (S3_WIN32)
     if (!c->shared && closesocket((SOCKET)fd) == SOCKET_ERROR) {
 #else
@@ -142,6 +149,4 @@ s3_close_connection(s3_connection_t *c)
     if (c->pool != NULL) {
         s3_destroy_pool(c->pool); /* runs the cleanup handlers */
     }
-
-    s3_event_timer_close_audit(c, fd);
 }

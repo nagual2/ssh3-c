@@ -14,17 +14,11 @@
  */
 static s3_rbtree_t *s3_event_timer_rbtree = NULL;
 
-static int
-s3_timer_dump_enabled(void)
-{
-    static int enabled = -1;
+/* the dump switch resolves once at the context init (P6S-50): the
+ * hot paths read the plain int - no call and no lazy sentinel branch
+ * on every expired timer or connection close */
 
-    if (enabled < 0) {
-        enabled = (getenv("S3_TIMER_DUMP") != NULL);
-    }
-
-    return enabled;
-}
+static int s3_timer_dump_on = 0;
 
 /*
  * the event timer rbtree may contain the duplicate keys, however,
@@ -37,6 +31,7 @@ s3_event_timer_init(s3_event_ctx_t *ctx)
 {
     s3_event_timer_rbtree = &ctx->timer_rbtree;
 
+    s3_timer_dump_on = (getenv("S3_TIMER_DUMP") != NULL);
     s3_rbtree_init(&ctx->timer_rbtree, &ctx->timer_sentinel, s3_rbtree_insert_timer_value);
 
     return S3_OK;
@@ -105,7 +100,7 @@ s3_event_expire_timers(s3_event_ctx_t *ctx)
          * freed event
          */
 
-        if (s3_timer_dump_enabled()) {
+        if (s3_timer_dump_on) {
             fprintf(stderr, "TIMER-TREE after-handler=%p\n", (void *)(uintptr_t)handler);
 
             s3_event_timer_tree_dump(NULL, "expire");
@@ -145,7 +140,7 @@ s3_event_timer_tree_dump(const void *owner, const char *label)
 {
     unsigned count = 0;
 
-    if (!s3_timer_dump_enabled() || s3_event_timer_rbtree == NULL) {
+    if (!s3_timer_dump_on || s3_event_timer_rbtree == NULL) {
         return;
     }
 
@@ -159,7 +154,7 @@ s3_event_timer_tree_dump(const void *owner, const char *label)
 void
 s3_event_timer_close_audit(s3_connection_t *c, s3_fd_t fd)
 {
-    if (!s3_timer_dump_enabled()) {
+    if (!s3_timer_dump_on) {
         return;
     }
 
@@ -178,7 +173,7 @@ s3_event_timer_close_audit(s3_connection_t *c, s3_fd_t fd)
 void
 s3_event_timer_close_site(const char *site)
 {
-    if (!s3_timer_dump_enabled()) {
+    if (!s3_timer_dump_on) {
         return;
     }
 

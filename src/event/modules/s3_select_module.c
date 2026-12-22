@@ -332,6 +332,16 @@ s3_select_repair_fd_sets(s3_event_ctx_t *ctx)
                 s3_connection_t *c;
 
                 ev = event_index[j];
+
+                /* the liveness guard (P6S-51): the index entry of a
+                 * torn-down connection holds a stale or empty data -
+                 * the blind cast dereferenced the freed conn through
+                 * c->fd */
+
+                if (ev == NULL || ev->data == NULL) {
+                    continue;
+                }
+
                 c = (s3_connection_t *)ev->data;
 
                 if (ev->active && c->fd == (s3_fd_t)s) {
