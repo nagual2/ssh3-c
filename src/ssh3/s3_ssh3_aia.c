@@ -367,6 +367,7 @@ s3_ssh3_aia_set_fetch(s3_ssh3_aia_fetch_pt fn)
  */
 
 static s3_ssh3_aia_resolve_pt s3_ssh3_aia_resolve_hook;
+static unsigned               s3_aia_allow_warned = 0;
 
 void
 s3_ssh3_aia_set_resolve(s3_ssh3_aia_resolve_pt fn)
@@ -457,6 +458,29 @@ s3_ssh3_aia_addr_private(const struct sockaddr *sa)
         if (s3_ssh3_aia_zero_n(b, 10) && b[10] == 0xff && b[11] == 0xff) {
             v4 = ((uint32_t)b[12] << 24) | ((uint32_t)b[13] << 16) | ((uint32_t)b[14] << 8) |
                  (uint32_t)b[15];
+
+            return s3_ssh3_aia_v4_private(v4);
+        }
+
+        /* the other v4-embedded shapes ride the v4 rules too
+         * (P6S-30): the NAT64 (64:ff9b::/96) and the v4-compatible
+         * (::a.b.c.d) carry the v4 in the tail, the 6to4 (2002::/16)
+         * right behind the prefix - the bare v6-native checks read
+         * them as public */
+
+        if (s3_ssh3_aia_zero_n(b, 12) ||
+            (b[0] == 0 && b[1] == 0x64 && b[2] == 0xff && b[3] == 0x9b &&
+             s3_ssh3_aia_zero_n(b + 4, 8)) ||
+            (b[0] == 0x20 && b[1] == 0x02)) {
+
+            if (b[0] == 0x20 && b[1] == 0x02) {
+                v4 = ((uint32_t)b[2] << 24) | ((uint32_t)b[3] << 16) | ((uint32_t)b[4] << 8) |
+                     (uint32_t)b[5];
+
+            } else {
+                v4 = ((uint32_t)b[12] << 24) | ((uint32_t)b[13] << 16) | ((uint32_t)b[14] << 8) |
+                     (uint32_t)b[15];
+            }
 
             return s3_ssh3_aia_v4_private(v4);
         }
@@ -599,6 +623,18 @@ s3_ssh3_aia_url_vet(const char *url, struct sockaddr_storage *addrs, size_t *n_a
     }
 
     if (getenv("S3_AIA_ALLOW_PRIVATE") != NULL) {
+
+        /* the bypass is the machine owner's explicit env - the
+         * certificate cannot set it; the dial range rules being off
+         * rides the operator's log once (P6S-29) */
+
+        if (!s3_aia_allow_warned) {
+            s3_aia_allow_warned = 1;
+
+            s3_log_error(S3_LOG_WARN, &s3_stderr_log, 0,
+                         "S3_AIA_ALLOW_PRIVATE is set, the chase dial range rules are off");
+        }
+
         return 1;
     }
 

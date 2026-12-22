@@ -1419,8 +1419,11 @@ test_fetch_auth(void)
     lfd = s3_aia_tcp_listen(&port);
     S3_ASSERT(lfd != -1);
 
-    S3_ASSERT(
-        s3_aia_cert_make(&tls_key, &tls_cert, "aia-tls-endpoint", NULL, NULL, 0, NULL, NULL) == 0);
+    /* the endpoint carries the loopback IP SAN: the verified chase
+     * pins the IP literal of the dial against it (P7S-11) */
+
+    S3_ASSERT(s3_aia_cert_make(&tls_key, &tls_cert, "aia-tls-endpoint", NULL, NULL, 0,
+                               "IP:127.0.0.1,IP:::1", NULL) == 0);
 
     snprintf(bundle, sizeof(bundle), "%s/auth-bundle.pem", s3_aia_work);
     snprintf(url, sizeof(url), "https://127.0.0.1:%u/inter.pem", port);
@@ -1660,6 +1663,17 @@ test_url_policy(void)
     S3_T_V6("::ffff:127.0.0.1", 1);
     S3_T_V6("::ffff:1.1.1.1", 0);
     S3_T_V6("2606:4700::1111", 0);
+
+    /* the other v4-embedded shapes ride the v4 rules (P6S-30): the
+     * NAT64 (64:ff9b::/96), the v4-compatible (::a.b.c.d) and the
+     * 6to4 (2002::/16) carry the v4 address behind the prefix */
+
+    S3_T_V6("64:ff9b::127.0.0.1", 1);
+    S3_T_V6("64:ff9b::1.1.1.1", 0);
+    S3_T_V6("::127.0.0.1", 1);
+    S3_T_V6("::1.1.1.1", 0);
+    S3_T_V6("2002:7f00:1::", 1);
+    S3_T_V6("2002:808:808::", 0);
 
 #undef S3_T_V6
 

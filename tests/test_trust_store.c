@@ -15,6 +15,7 @@
 
 #include <openssl/pem.h>
 #include <openssl/x509.h>
+#include <openssl/x509v3.h>
 
 #include <errno.h>
 #include <sys/stat.h>
@@ -47,6 +48,72 @@
 #define S3_TEST_TLS_NO_LOCKSTEP
 
 #include "s3_quic_tls_helper.h"
+
+/* the endpoint shape of the verified dial (P7S-11): the self-signed
+ * peer carrying the loopback IP SANs - the IP literal of the dial
+ * pins against the iPAddress list now, the bare CN rode the chain
+ * check alone */
+
+static int
+s3_test_tls_gen_cert_ip(u_char *cert, size_t *cert_len, u_char *key, size_t *key_len)
+{
+    BIO            *rbio, *kbio, *wbio;
+    X509           *x509 = NULL;
+    EVP_PKEY       *pkey = NULL;
+    X509_EXTENSION *ext;
+    u_char         *pem;
+    long            n;
+    int             ok = -1;
+
+    if (s3_test_tls_gen_cert(cert, cert_len, key, key_len) != 0) {
+        return -1;
+    }
+
+    rbio = BIO_new_mem_buf(cert, (int)*cert_len);
+    kbio = BIO_new_mem_buf(key, (int)*key_len);
+
+    if (rbio != NULL && kbio != NULL) {
+        x509 = PEM_read_bio_X509(rbio, NULL, NULL, NULL);
+        pkey = PEM_read_bio_PrivateKey(kbio, NULL, NULL, NULL);
+    }
+
+    BIO_free(rbio);
+    BIO_free(kbio);
+
+    if (x509 == NULL || pkey == NULL) {
+        X509_free(x509);
+        EVP_PKEY_free(pkey);
+        return -1;
+    }
+
+    ext = X509V3_EXT_nconf_nid(NULL, NULL, NID_subject_alt_name, "IP:127.0.0.1,IP:::1");
+
+    /* X509_sign rides the signature size - the success is the
+     * positive return, the == 1 form misreads the 71-byte EC DER */
+
+    if (ext != NULL && X509_add_ext(x509, ext, -1) == 1 &&
+        X509_sign(x509, pkey, EVP_sha256()) > 0) {
+        wbio = BIO_new(BIO_s_mem());
+
+        if (wbio != NULL && PEM_write_bio_X509(wbio, x509) == 1) {
+            n = BIO_get_mem_data(wbio, &pem);
+
+            if (n > 0) {
+                *cert_len = (size_t)n;
+                memcpy(cert, pem, *cert_len);
+                ok = 0;
+            }
+        }
+
+        BIO_free(wbio);
+    }
+
+    X509_EXTENSION_free(ext);
+    X509_free(x509);
+    EVP_PKEY_free(pkey);
+
+    return ok;
+}
 
 /* the env write of the test (the CRT of the windows leg carries no
  * setenv): the SSL_CERT_FILE mechanics of the system union test */
@@ -560,6 +627,11 @@ test_update_verified(void)
 
     S3_ASSERT(s3_trust_update_run("http://127.0.0.1:1/bundle.pem", &s3_test_tls_log) != S3_OK);
 
+    /* the dial policy gates the operator url too (P7S-11): the
+     * private literal refuses before any dial */
+
+    S3_ASSERT(s3_trust_update_run("https://10.0.0.5/bundle.pem", &s3_test_tls_log) != S3_OK);
+
 #if !defined(S3_WIN32)
 
     {
@@ -588,9 +660,11 @@ test_update_verified(void)
 
         /* the endpoint fixture: the PEM strings of the gen helper
          * read back into the server objects, the body carries the
-         * same PEM glued twice (the floor of two certificates) */
+         * same PEM glued twice (the floor of two certificates); the
+         * endpoint carries the loopback IP SAN - the verified dial
+         * pins the IP literal against it (P7S-11) */
 
-        S3_ASSERT(s3_test_tls_gen_cert(ep_pem, &ep_len, key, &key_len) == 0);
+        S3_ASSERT(s3_test_tls_gen_cert_ip(ep_pem, &ep_len, key, &key_len) == 0);
 
         body_len = ep_len * 2;
 
@@ -626,6 +700,12 @@ test_update_verified(void)
 
         s3_test_env_set("SSH3_CA_BUNDLE", bundle);
 
+        /* the loopback mirror rides the corporate-PKI escape: the
+         * dial policy refuses the private literal without it (the
+         * unset rides right after the legs) */
+
+        setenv("S3_AIA_ALLOW_PRIVATE", "1", 1);
+
         pid = s3_up_fork_serve(lfd, tls_cert, tls_key, (const char *)body, body_len);
         S3_ASSERT(pid != -1);
 
@@ -658,6 +738,8 @@ test_update_verified(void)
 
         (void)waitpid(pid, &wst, 0);
         s3_up_drain(lfd);
+
+        unsetenv("S3_AIA_ALLOW_PRIVATE");
 
         landed = s3_trust_bundle_path_get();
         S3_ASSERT(landed != NULL);

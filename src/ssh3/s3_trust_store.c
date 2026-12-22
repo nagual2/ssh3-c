@@ -182,6 +182,15 @@ s3_trust_update_default_fetch(const char *url, s3_str_t *out)
         return S3_ERROR;
     }
 
+    /* the operator url rides the same dial policy as the chase
+     * (P7S-11): the scheme, the resolve-once sanity and the range
+     * rules; the private mirrors keep the S3_AIA_ALLOW_PRIVATE
+     * escape */
+
+    if (!s3_ssh3_aia_url_admissible(url)) {
+        return S3_ERROR;
+    }
+
     if (s3_ssh3_aia_chase_store(&anchors) != S3_OK || anchors == NULL) {
         return S3_ERROR;
     }

@@ -525,20 +525,28 @@ s3_https_connect(const char *host, const char *port, unsigned tls, const char *c
         /* the SNI name of the dial: the literal v4/v6 addresses ride
          * without the extension (the RFC 6066 canon: the address
          * literal is not a name, the strict edges refuse the
-         * address SNI and close the handshake); the verified chase
-         * pins the name match on the same shape (the literal dials
-         * skip it - the vet pass rode the range rules instead) */
+         * address SNI and close the handshake) */
 
         {
             struct in_addr  a4;
             struct in6_addr a6;
 
-            if (inet_pton(AF_INET, host, &a4) != 1 && inet_pton(AF_INET6, host, &a6) != 1) {
-                SSL_set_tlsext_host_name(ssl, host);
+            int literal =
+                (inet_pton(AF_INET, host, &a4) == 1) || (inet_pton(AF_INET6, host, &a6) == 1);
 
-                if (store != NULL) {
-                    SSL_set1_host(ssl, host);
-                }
+            if (!literal) {
+                SSL_set_tlsext_host_name(ssl, host);
+            }
+
+            /* the verified dial pins the peer identity in both shapes
+             * (P7S-11): the name rides SSL_set1_host, the IP literal
+             * rides the iPAddress SAN match (the literal dials of the
+             * verified chase skipped the pin and accepted any
+             * certificate the anchors chain to; the ca_file dials of
+             * the oidc legs carried no pin at all) */
+
+            if (store != NULL || ca_file != NULL) {
+                SSL_set1_host(ssl, host);
             }
         }
 

@@ -90,9 +90,24 @@ s3_utmp_db_path(void)
         return s3_utmp_db_file;
     }
 
-    env = getenv("S3_UTMP_PATH");
+    /* the env hooks are the test and dev legs (P7S-04): the
+     * privileged daemon never takes the write paths from the
+     * environment - the redirect of the root-owned records to an
+     * env-chosen file is the escalation surface; the too-long value
+     * is refused whole (the silent snprintf truncation is gone) */
 
-    snprintf(s3_utmp_db_file, sizeof(s3_utmp_db_file), "%s", env != NULL ? env : "/var/run/utmp");
+    if (geteuid() != 0) {
+
+        env = getenv("S3_UTMP_PATH");
+
+        if (env != NULL && strlen(env) < sizeof(s3_utmp_db_file)) {
+            snprintf(s3_utmp_db_file, sizeof(s3_utmp_db_file), "%s", env);
+        }
+    }
+
+    if (s3_utmp_db_file[0] == '\0') {
+        snprintf(s3_utmp_db_file, sizeof(s3_utmp_db_file), "%s", "/var/run/utmp");
+    }
 
     return s3_utmp_db_file;
 }
@@ -106,9 +121,20 @@ s3_utmp_wt_path(void)
         return s3_utmp_wt_file;
     }
 
-    env = getenv("S3_WTMP_PATH");
+    /* the same env-hook gate as the database path above (P7S-04) */
 
-    snprintf(s3_utmp_wt_file, sizeof(s3_utmp_wt_file), "%s", env != NULL ? env : "/var/log/wtmp");
+    if (geteuid() != 0) {
+
+        env = getenv("S3_WTMP_PATH");
+
+        if (env != NULL && strlen(env) < sizeof(s3_utmp_wt_file)) {
+            snprintf(s3_utmp_wt_file, sizeof(s3_utmp_wt_file), "%s", env);
+        }
+    }
+
+    if (s3_utmp_wt_file[0] == '\0') {
+        snprintf(s3_utmp_wt_file, sizeof(s3_utmp_wt_file), "%s", "/var/log/wtmp");
+    }
 
     return s3_utmp_wt_file;
 }
