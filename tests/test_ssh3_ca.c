@@ -418,17 +418,17 @@ test_ca_rotate(void)
 
     S3_ASSERT(retired >= 1);
 
-    /* the corner: the rotate with the existing backup - the same
-     * epoch renames onto the non-empty directory and declines, the
-     * fresh epoch lands the second aside; both shapes leave a live
-     * state behind */
+    /* the corner: the rotate with the existing backup - the pid
+     * tie-break of the same-second rotation (P6S-07) lands the fresh
+     * state aside too; the second rotate counts the live certs of
+     * the FRESH state - zero of them */
 
     rc = s3_ssh3_ca_rotate(S3_TEST_DIR, NULL, &retired2);
 
     S3_ASSERT(rc == S3_ERROR || rc == S3_OK);
 
     if (rc == S3_OK) {
-        S3_ASSERT(retired2 >= 1);
+        S3_ASSERT(retired2 == 0);
     }
 
     S3_ASSERT(s3_test_file_exists(S3_TEST_DIR "/ca.pem"));

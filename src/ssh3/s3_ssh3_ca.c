@@ -70,10 +70,15 @@ s3_ca_key_write(const char *path, EVP_PKEY *key)
     BIO  *bio;
     int   rc;
 
-    fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    /* the exclusive create (P6S-03): the truncate of an existing
+     * path rode the TOCTOU/symlink race of a shared state directory
+     * - the EEXIST declines honestly, the callers expect the fresh
+     * dir only */
+
+    fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0600);
 
     if (fd == -1) {
-        return S3_ERROR;
+        return errno == EEXIST ? S3_DECLINED : S3_ERROR;
     }
 
     f = fdopen(fd, "wb");
@@ -93,6 +98,14 @@ s3_ca_key_write(const char *path, EVP_PKEY *key)
     rc = PEM_write_bio_PrivateKey(bio, key, NULL, NULL, 0, NULL, NULL) == 1 ? S3_OK : S3_ERROR;
 
     BIO_free(bio);
+
+    /* the durability of the root (P6S-07): the fflush rides the FILE
+     * buffers down, the fsync rides the page cache down */
+
+    if (fflush(f) != 0 || fsync(fd) != 0) {
+        rc = S3_ERROR;
+    }
+
     (void)fclose(f);
 
     return rc;
@@ -385,7 +398,7 @@ s3_ssh3_ca_open(const char *dir, s3_pool_t *pool, s3_log_t *log, s3_ssh3_ca_t **
     char          path[S3_CA_PATH_MAX + 16];
     FILE         *f;
 
-    if (dir == NULL || pool == NULL || ca == NULL || strlen(dir) >= sizeof(state->dir)) {
+    if (dir == NULL || pool == NULL || ca == NULL || strlen(dir) >= S3_CA_PATH_MAX) {
         return S3_ERROR;
     }
 
@@ -714,6 +727,13 @@ s3_ssh3_ca_sign(s3_ssh3_ca_t *ca, const char *csr_path, const char *out_path, s3
 
     if (s3_ca_index_append(ca, serial, is_client ? 'C' : 'S', subject, now + days * 86400) !=
         S3_OK) {
+
+        /* the leaf without the index line is the unrevokable cert
+         * (P6S-04): the issued file rides out with the failed append
+         * - the enrollee retries against the healthy state */
+
+        (void)unlink(out_path);
+
         goto done;
     }
 
@@ -754,6 +774,14 @@ s3_ca_index_append(s3_ssh3_ca_t *ca, const char *serial, char type, const char *
     }
 
     if (fprintf(f, "%s|%c|%s|%ld|V\n", serial, type, subject, notafter) < 0) {
+        (void)fclose(f);
+        return S3_ERROR;
+    }
+
+    /* the durability of the index (P6S-07): the issued cert and the
+     * index line land together or the revocation loses the entry */
+
+    if (fflush(f) != 0 || fsync(fileno(f)) != 0) {
         (void)fclose(f);
         return S3_ERROR;
     }
@@ -805,6 +833,16 @@ s3_ca_index_mark_revoke(s3_ssh3_ca_t *ca, const char *serial)
         }
 
         serial_len = (size_t)(first - line);
+
+        /* the guard of the short lines (P6S-05): the status byte
+         * reads the tail only when the line carries one - the
+         * strlen - 2 of a one-char line read the front of the
+         * buffer */
+
+        if (strlen(line) < 2) {
+            (void)fputs(line, out);
+            continue;
+        }
 
         if (serial_len == slen && strncmp(line, serial, slen) == 0 && first[1] != '\0' &&
             line[strlen(line) - 2] == 'V') {
@@ -921,10 +959,30 @@ s3_ca_crl_rebuild(s3_ssh3_ca_t *ca)
             goto done;
         }
 
-        /* the hex serial back into the integer: the BN path */
+        /* the hex serial back into the integer: the BN path.  The
+         * strict 16-hex shape first (P6S-06): BN_hex2bn stopped at
+         * the first non-hex byte and minted a foreign integer - the
+         * CRL skipped the true serial silently */
 
         {
             BIGNUM *bn = NULL;
+            size_t  slen = strlen(serial_buf);
+            size_t  k;
+            int     hex = (slen == 16);
+
+            for (k = 0; hex && k < slen; k++) {
+                char ch = serial_buf[k];
+
+                if (!((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') ||
+                      (ch >= 'A' && ch <= 'F'))) {
+                    hex = 0;
+                }
+            }
+
+            if (!hex) {
+                X509_REVOKED_free(rev);
+                continue;
+            }
 
             (void)BN_hex2bn(&bn, serial_buf);
 
@@ -1097,7 +1155,16 @@ s3_ssh3_ca_rotate(const char *dir, s3_log_t *log, size_t *retired)
     (void)snprintf(backup, sizeof(backup), "%s.old.%ld", dir, epoch);
 
     if (rename(dir, backup) != 0) {
-        return S3_ERROR;
+
+        /* the same-second collision (P6S-07): the second rotation of
+         * one second hit the existing backup name - the pid breaks
+         * the tie, the fresh init still rides */
+
+        (void)snprintf(backup, sizeof(backup), "%s.old.%ld.%d", dir, epoch, (int)getpid());
+
+        if (rename(dir, backup) != 0) {
+            return S3_ERROR;
+        }
     }
 
     if (s3_ssh3_ca_init(dir, log) != S3_OK) {
