@@ -16,6 +16,7 @@
 
 #include <fcntl.h>
 #include <signal.h>
+#include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -153,6 +154,8 @@ static void
 s3_utmp_seed(const char *path, const char *line, int pid)
 {
     struct utmpx u;
+    const char  *comp;
+    size_t       id_len;
 
     memset(&u, 0, sizeof(u));
 
@@ -160,7 +163,16 @@ s3_utmp_seed(const char *path, const char *line, int pid)
     u.ut_pid = pid;
 
     snprintf(u.ut_line, sizeof(u.ut_line), "%s", line);
-    memcpy(u.ut_id, line + strlen(line) - 4, 4);
+
+    /* the id mirrors the module convention: the last component's tail
+     * of four, the short line rides whole - the naive whole-line
+     * tail-4 reads out of bounds on lines shorter than four */
+
+    comp = strrchr(line, '/');
+    comp = (comp != NULL) ? comp + 1 : line;
+    id_len = strlen(comp);
+    memcpy(u.ut_id, comp + (id_len >= 4 ? id_len - 4 : 0), id_len >= 4 ? 4 : id_len);
+
     snprintf(u.ut_user, sizeof(u.ut_user), "seed");
 
     if (utmpxname(path) != 0) {
@@ -210,7 +222,29 @@ test_ssh3_utmp(void)
         S3_ASSERT(u.ut_pid == 4242);
         S3_ASSERT(strncmp(u.ut_user, "max", sizeof(u.ut_user)) == 0);
         S3_ASSERT(strncmp(u.ut_host, "192.0.2.10:4433", sizeof(u.ut_host)) == 0);
-        S3_ASSERT(memcmp(u.ut_id, "ts/7", 4) == 0);
+
+        /* the sshd/agetty convention: the id is the last component's
+         * tail ("pts/7" ids as "7"), not the whole-line tail "ts/7"
+         * (P7T-01 re-pinned by P7S-02) */
+
+        S3_ASSERT(u.ut_id[0] == '7');
+        S3_ASSERT(u.ut_id[1] == '\0');
+    }
+
+    S3_ASSERT(s3_utmp_count(s_wtmp_path) == 1);
+
+    /* the foreign pid: the slot never flips for a mismatched pid -
+     * the line could be reused by another writer, the dead pid of a
+     * gone session must not kill a live record (P7T-02, P7S-01) */
+
+    S3_ASSERT(s3_ssh3_utmp_logout("pts/7", 0) == S3_DECLINED);
+    S3_ASSERT(s3_ssh3_utmp_logout("pts/7", 4243) == S3_DECLINED);
+
+    hit = s3_utmp_find(USER_PROCESS, s_utmp_path, "pts/7", &u);
+    S3_ASSERT(hit != NULL);
+
+    if (hit != NULL) {
+        S3_ASSERT(u.ut_pid == 4242);
     }
 
     S3_ASSERT(s3_utmp_count(s_wtmp_path) == 1);
@@ -269,6 +303,22 @@ test_ssh3_utmp(void)
     (void)kill(live, SIGKILL);
     (void)waitpid(live, NULL, 0);
 
+    /* the read-only database (P7T-05): the real open refuses where
+     * the access() probe would lie - the decline, the wtmp stays
+     * untouched; the root runner skips (the root writes through 0444) */
+
+    if (geteuid() != 0) {
+
+        (void)chmod(s_utmp_path, 0444);
+
+        n = s3_utmp_count(s_wtmp_path);
+
+        S3_ASSERT(s3_ssh3_utmp_login("max", "/dev/pts/11", 4247, "") == S3_DECLINED);
+        S3_ASSERT(s3_utmp_count(s_wtmp_path) == n);
+
+        (void)chmod(s_utmp_path, 0644);
+    }
+
     /* the unwritable path: the decline, no crash */
 
     s3_ssh3_utmp_paths("/nonexistent-ssh3-utmp-dir/utmp", s_wtmp_path);
@@ -311,6 +361,32 @@ test_ssh3_utmp(void)
 
     S3_ASSERT(s3_ssh3_utmp_login("max", "/dev/pts/9", 4246, "192.0.2.10") == S3_OK);
     S3_ASSERT(s3_ssh3_utmp_logout("pts/9", 4246) == S3_OK);
+
+    /* the boundary and short lines: the id rides the last component
+     * whole when it fits the four ("tty0"), the shorter rides as is
+     * ("t1") - the tail math stays in bounds (P7S-02) */
+
+    S3_ASSERT(s3_ssh3_utmp_login("max", "tty0", 4248, "") == S3_OK);
+
+    hit = s3_utmp_find(USER_PROCESS, s_utmp_path, "tty0", &u);
+    S3_ASSERT(hit != NULL);
+
+    if (hit != NULL) {
+        S3_ASSERT(strncmp(u.ut_id, "tty0", 4) == 0);
+    }
+
+    S3_ASSERT(s3_ssh3_utmp_login("max", "t1", 4249, "") == S3_OK);
+
+    hit = s3_utmp_find(USER_PROCESS, s_utmp_path, "t1", &u);
+    S3_ASSERT(hit != NULL);
+
+    if (hit != NULL) {
+        S3_ASSERT(strncmp(u.ut_id, "t1", 2) == 0);
+        S3_ASSERT(u.ut_id[2] == '\0');
+    }
+
+    S3_ASSERT(s3_ssh3_utmp_logout("tty0", 4248) == S3_OK);
+    S3_ASSERT(s3_ssh3_utmp_logout("t1", 4249) == S3_OK);
 
     return s3_test_failures;
 

@@ -6,14 +6,16 @@
  * the utmp/wtmp session accounting (the backlogged item 16): the
  * glibc utmpx surface over the redirected paths - the login writes
  * the USER_PROCESS record the way agetty/sshd do (the bare line
- * without the /dev/ prefix, the slot id from the line tail, the pid
- * of the child), the logout rewrites the slot to the DEAD_PROCESS,
- * the startup sweep flips the records whose pid no longer exists
- * (the crash tails).  the W_OK probe rides every call - a read-only
- * utmp (the unprivileged run outside the utmp group) declines the
- * leg without touching the session itself.  the non-glibc legs
- * (musl: alpine, openwrt) keep no utmp database - the module
- * compiles to the honest decline stub there
+ * without the /dev/ prefix, the slot id from the last component's
+ * tail, the pid of the child), the logout rewrites the slot to the
+ * DEAD_PROCESS only for its own pid (P7S-01 - a reused line never
+ * kills a live record), the startup sweep flips the records whose
+ * pid no longer exists (the crash tails).  the writability rides
+ * the writer's own open - the permission/absence walls decline the
+ * leg as "accounting off" with a one-time operator warn (P7S-03,
+ * no access() probe in between).  the non-glibc legs (musl: alpine,
+ * openwrt) keep no utmp database - the module compiles to the
+ * honest decline stub there
  */
 
 #define _XOPEN_SOURCE   700
@@ -47,6 +49,31 @@ static char s3_utmp_wt_file[1024];
  * startup sweep off on the hosts where the accounting is known dead */
 
 static unsigned s3_utmp_on = 1;
+static unsigned s3_utmp_warned = 0;
+
+/* the write verdict (P7S-03): the access() probe is gone - the
+ * effective-uid open inside the writer is the only truth (no
+ * probe-to-write race, no real-vs-effective split); the permission
+ * and absence walls decline the leg as "the accounting is off" and
+ * warn the operator once, the rest stays a real error */
+
+static s3_int_t
+s3_utmp_write_fail(int err)
+{
+    if (err == EACCES || err == EPERM || err == EROFS || err == ENOENT || err == ENOTDIR) {
+
+        if (!s3_utmp_warned) {
+            s3_utmp_warned = 1;
+
+            s3_log_error(S3_LOG_WARN, &s3_stderr_log, err,
+                         "utmp/wtmp not writable, the session accounting stays off");
+        }
+
+        return S3_DECLINED;
+    }
+
+    return S3_ERROR;
+}
 
 void
 s3_ssh3_utmp_enabled(unsigned on)
@@ -98,20 +125,28 @@ s3_utmp_line_of(const char *tty, char *line, size_t size)
     snprintf(line, size, "%s", tty);
 }
 
-/* the slot id: the line tail of four (agetty/sshd convention) */
+/* the slot id: the last component's tail of four - the sshd/agetty
+ * convention ("pts/7" ids as "7"); the whole-line tail made "ts/7"
+ * and split the slots from the host writers (P7S-02) */
 
 static void
 s3_utmp_id_of(const char *line, char *id)
 {
-    size_t len = strlen(line);
+    const char *comp;
+    size_t      len;
 
     memset(id, 0, 5);
 
+    comp = strrchr(line, '/');
+    comp = (comp != NULL) ? comp + 1 : line;
+
+    len = strlen(comp);
+
     if (len >= 4) {
-        memcpy(id, line + len - 4, 4);
+        memcpy(id, comp + len - 4, 4);
 
     } else if (len > 0) {
-        memcpy(id, line, len);
+        memcpy(id, comp, len);
     }
 }
 
@@ -171,6 +206,7 @@ s3_ssh3_utmp_login(const char *user, const char *tty_name, int pid, const char *
     struct utmpx u;
     char         line[sizeof(u.ut_line)];
     const char  *db, *wt;
+    int          err;
 
     /* the run-time switch of the item 18 rides first: the off keeps
      * the probes, the writes and the warn away entirely */
@@ -186,10 +222,6 @@ s3_ssh3_utmp_login(const char *user, const char *tty_name, int pid, const char *
     db = s3_utmp_db_path();
     wt = s3_utmp_wt_path();
 
-    if (access(db, W_OK) != 0 || access(wt, W_OK) != 0) {
-        return S3_DECLINED;
-    }
-
     s3_utmp_line_of(tty_name, line, sizeof(line));
     s3_utmp_fill(&u, USER_PROCESS, line, pid, user, host != NULL ? host : "");
 
@@ -200,8 +232,9 @@ s3_ssh3_utmp_login(const char *user, const char *tty_name, int pid, const char *
     setutxent();
 
     if (pututxline(&u) == NULL) {
+        err = errno;
         endutxent();
-        return S3_ERROR;
+        return s3_utmp_write_fail(err);
     }
 
     endutxent();
@@ -220,23 +253,18 @@ s3_ssh3_utmp_logout(const char *tty_line, int pid)
     struct timeval tv;
     char           line[sizeof(probe.ut_line)];
     const char    *db, *wt;
+    int            err;
 
     if (!s3_utmp_on) {
         return S3_DECLINED;
     }
 
-    (void)pid;
-
-    if (tty_line == NULL || *tty_line == '\0') {
+    if (pid <= 0 || tty_line == NULL || *tty_line == '\0') {
         return S3_DECLINED;
     }
 
     db = s3_utmp_db_path();
     wt = s3_utmp_wt_path();
-
-    if (access(db, W_OK) != 0 || access(wt, W_OK) != 0) {
-        return S3_DECLINED;
-    }
 
     s3_utmp_line_of(tty_line, line, sizeof(line));
 
@@ -254,6 +282,15 @@ s3_ssh3_utmp_logout(const char *tty_line, int pid)
     found = getutxline(&probe);
 
     if (found == NULL) {
+        endutxent();
+        return S3_DECLINED;
+    }
+
+    /* the pid gate (P7S-01): the line could be reused by another
+     * writer - flipping a foreign slot kills a live record; the pid
+     * is a dead parameter no more */
+
+    if (found->ut_pid != pid) {
         endutxent();
         return S3_DECLINED;
     }
@@ -276,8 +313,9 @@ s3_ssh3_utmp_logout(const char *tty_line, int pid)
     dead.ut_tv.tv_usec = tv.tv_usec;
 
     if (pututxline(&dead) == NULL) {
+        err = errno;
         endutxent();
-        return S3_ERROR;
+        return s3_utmp_write_fail(err);
     }
 
     endutxent();
@@ -293,10 +331,18 @@ s3_ssh3_utmp_sweep(void)
     struct utmpx   probe;
     struct utmpx   dead;
     struct utmpx  *u;
-    char           lines[64][32];
     struct timeval tv;
     const char    *db, *wt;
-    int            n = 0, i, cleaned = 0;
+    int            n = 0, i, cleaned = 0, err;
+
+    /* the collected dead slots: the line and the pid together - the
+     * second pass flips only the record the first pass saw (the line
+     * could be rewritten by a live writer between the passes) */
+
+    struct {
+        char line[32];
+        int  pid;
+    } slots[64];
 
     if (!s3_utmp_on) {
         return S3_DECLINED;
@@ -304,10 +350,6 @@ s3_ssh3_utmp_sweep(void)
 
     db = s3_utmp_db_path();
     wt = s3_utmp_wt_path();
-
-    if (access(db, W_OK) != 0 || access(wt, W_OK) != 0) {
-        return S3_DECLINED;
-    }
 
     /* the first pass collects the dead pids, the second rewrites the
      * slots one by one - the pututxline seek never mixes with the
@@ -329,7 +371,8 @@ s3_ssh3_utmp_sweep(void)
             continue;
         }
 
-        snprintf(lines[n], sizeof(lines[n]), "%s", u->ut_line);
+        snprintf(slots[n].line, sizeof(slots[n].line), "%s", u->ut_line);
+        slots[n].pid = u->ut_pid;
         n++;
     }
 
@@ -340,7 +383,7 @@ s3_ssh3_utmp_sweep(void)
         memset(&probe, 0, sizeof(probe));
 
         probe.ut_type = USER_PROCESS;
-        memcpy(probe.ut_line, lines[i], sizeof(probe.ut_line));
+        memcpy(probe.ut_line, slots[i].line, sizeof(probe.ut_line));
 
         if (utmpxname(db) != 0) {
             return cleaned > 0 ? cleaned : S3_ERROR;
@@ -351,6 +394,14 @@ s3_ssh3_utmp_sweep(void)
         u = getutxline(&probe);
 
         if (u == NULL) {
+            endutxent();
+            continue;
+        }
+
+        /* the pid gate again (P7S-01): the record the first pass saw
+         * could be gone - the rewritten slot of a live writer stays */
+
+        if (u->ut_pid != slots[i].pid) {
             endutxent();
             continue;
         }
@@ -376,6 +427,10 @@ s3_ssh3_utmp_sweep(void)
         if (pututxline(&dead) != NULL) {
             cleaned++;
             updwtmpx(wt, &dead);
+
+        } else {
+            err = errno;
+            (void)s3_utmp_write_fail(err);
         }
 
         endutxent();
