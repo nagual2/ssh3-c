@@ -263,6 +263,7 @@ s3_test_policy_parse_errors(void)
 
     s3_memcpy(longspec, longhost, S3_SSH3_FORWARD_POLICY_HOST_MAX + 1);
     s3_memcpy(longspec + S3_SSH3_FORWARD_POLICY_HOST_MAX, ":1", 2);
+    longspec[S3_SSH3_FORWARD_POLICY_HOST_MAX + 2] = '\0'; /* the ":1" overwrote the NUL */
 
     S3_ASSERT(s3_ssh3_forward_policy_parse(&p, (const char *)longspec) == S3_OK);
     S3_ASSERT(s3_ssh3_forward_policy_check(&p, (const char *)longhost, 1) == S3_OK);

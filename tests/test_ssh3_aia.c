@@ -1113,6 +1113,8 @@ test_fetch_stall(void)
         unsigned status = 0;
         s3_int_t volatile rc = S3_ERROR;
 
+        s3_str_null(&resp);
+
         alarm(8);
 
         rc = s3_https_fetch_to(url, "GET", NULL, NULL, NULL, 2, &status, &resp);
@@ -1259,7 +1261,10 @@ test_chase_rebind(void)
         sk_X509_pop_free(fetched, X509_free);
     }
 
-    X509_free(leaf);
+    /* the declined chase leaves the presented stack whole - the pop
+     * above freed the leaf already; the extra X509_free rode the
+     * double free (the memcheck sweep catch) */
+
     EVP_PKEY_free(leaf_key);
     X509_STORE_free(store);
 
@@ -1548,7 +1553,12 @@ test_fetch_auth(void)
         sk_X509_pop_free(fetched, X509_free);
         sk_X509_pop_free(presented, X509_free);
         X509_STORE_free(anchors);
-        X509_free(leaf);
+
+        /* the leaf rode the presented stack into the chase and the
+         * pop above freed it - the extra X509_free rode the double
+         * free (the memcheck sweep catch, the third fixture of the
+         * same ownership shape) */
+
         EVP_PKEY_free(leaf_key);
 
         s3_aia_setenv("SSH3_CA_BUNDLE", "");

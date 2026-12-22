@@ -197,6 +197,14 @@ s3_test_agent_parse_sign(void)
     char     alg[16];
     s3_int_t rc;
 
+    /* the poison fill: the product parse reading past the framing
+     * lands the guard bytes and fails the asserts - the uninit stack
+     * reads of the first cut stayed invisible (the memcheck catch) */
+
+    memset(reply, 0xA5, sizeof(reply));
+    memset(sig, 0xA5, sizeof(sig));
+    memset(alg, 0xA5, sizeof(alg));
+
     s3_test_agent_blob(want, 64);
 
     /* the ed25519 response: the flags, the algo string, the raw 64 */

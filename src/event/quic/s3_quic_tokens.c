@@ -119,8 +119,14 @@ s3_quic_new_token(s3_log_t *log, struct sockaddr *sockaddr, socklen_t socklen, u
     /*
      * the odcid rides the token plaintext, and the plaintext buffer is
      * a fixed one: the length must fit it (the callers pass a parsed
-     * cid, the bound is the contract)
+     * cid, the bound is the contract); the zero fill keeps the
+     * address-hash default branch (the exotic family writes none of
+     * the 20) and every assembly hole out of the ciphertext - the
+     * uninit stack bits used to ride the wire inside the AES-GCM
+     * body (the memcheck sweep catch)
      */
+
+    memset(in, 0, sizeof(in));
 
     if (odcid != NULL && odcid->len > S3_QUIC_MAX_CID_LEN) {
         s3_log_error(S3_LOG_ALERT, log, 0, "quic token odcid is too long");

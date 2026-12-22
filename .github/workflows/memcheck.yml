@@ -1,0 +1,67 @@
+# The nightly valgrind memcheck sweep of the unit set (the test
+# infra T-B14: the valgrind ran nowhere, the fd-leak class of the
+# P7S-08 / P6S-36 / P6S-37 shapes rode the reading eyes alone).
+#
+# Triggers:
+#   - schedule: nightly (after the fuzz run, the whole sweep fits
+#     the slow valgrind budget of the unit binaries)
+#   - workflow_dispatch: manual run, for testing the workflow itself
+#
+# The build rides the linux-release preset (the valgrind and the
+# asan never mix in one binary), the sweep is scripts/memcheck.sh -
+# the definite and the indirect leaks or the invalid reads fail the
+# job; the artifact carries the per-binary valgrind logs on failure.
+
+name: memcheck
+
+on:
+  schedule:
+    - cron: '41 4 * * *'
+  workflow_dispatch:
+
+jobs:
+  memcheck:
+    name: units (valgrind memcheck)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build libpam0g-dev valgrind
+
+      - name: Cache OpenSSL 3.5.9 (native)
+        id: openssl
+        uses: actions/cache@v4
+        with:
+          path: ~/opt/openssl-3.5
+          key: openssl-3.5.9-linux-x86_64
+
+      - name: Build OpenSSL 3.5.9 (native)
+        if: steps.openssl.outputs.cache-hit != 'true'
+        run: |
+          curl -fSL --retry 2 -o /tmp/openssl.tar.gz \
+            https://github.com/openssl/openssl/releases/download/openssl-3.5.9/openssl-3.5.9.tar.gz
+          tar -C /tmp -xzf /tmp/openssl.tar.gz
+          cd /tmp/openssl-3.5.9
+          ./Configure --prefix="$HOME/opt/openssl-3.5" --openssldir="$HOME/opt/openssl-3.5/ssl"
+          make -j"$(nproc)"
+          make install_sw
+
+      - name: Configure and build (linux-release)
+        run: |
+          cmake --preset linux-release
+          cmake --build --preset linux-release
+
+      - name: Memcheck sweep
+        run: sh scripts/memcheck.sh
+
+      - name: Upload valgrind logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: memcheck-logs
+          path: build/memcheck/
+          if-no-files-found: ignore

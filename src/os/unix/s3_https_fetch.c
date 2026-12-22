@@ -376,6 +376,7 @@ s3_https_connect(const char *host, const char *port, unsigned tls, const char *c
         }
 
         tv.tv_sec = (long)((remain < (time_t)timeout_sec) ? remain : timeout_sec);
+        tv.tv_usec = 0;
 
         if (tv.tv_sec > S3_HTTPS_CONNECT_CAP_SEC) {
             tv.tv_sec = S3_HTTPS_CONNECT_CAP_SEC;

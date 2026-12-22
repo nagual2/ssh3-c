@@ -1,0 +1,14 @@
+# the valgrind suppressions of the memcheck sweep (scripts/memcheck.sh)
+#
+# the openssl 3.5 assembly kernels are not instrumented by the
+# memcheck translator - the bytes the asm writes (the AES-GCM
+# ciphertext, the tag, the GHASH state) stay uninitialised in the
+# shadow and the conditional jumps inside the asm-adjacent code read
+# them.  the entries below carry the evidence of the real sweeps
+# (build/memcheck/*.log), each one names the shape it kills
+
+{
+   openssl-gcm-stream-final-uninit-asm
+   Memcheck:Cond
+   fun:ossl_gcm_stream_final
+}
