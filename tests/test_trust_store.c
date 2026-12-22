@@ -52,7 +52,9 @@
 /* the endpoint shape of the verified dial (P7S-11): the self-signed
  * peer carrying the loopback IP SANs - the IP literal of the dial
  * pins against the iPAddress list now, the bare CN rode the chain
- * check alone */
+ * check alone (the loopback legs are unix-only) */
+
+#if !defined(S3_WIN32)
 
 static int
 s3_test_tls_gen_cert_ip(u_char *cert, size_t *cert_len, u_char *key, size_t *key_len)
@@ -114,6 +116,8 @@ s3_test_tls_gen_cert_ip(u_char *cert, size_t *cert_len, u_char *key, size_t *key
 
     return ok;
 }
+
+#endif /* !S3_WIN32 */
 
 /* the env write of the test (the CRT of the windows leg carries no
  * setenv): the SSL_CERT_FILE mechanics of the system union test */

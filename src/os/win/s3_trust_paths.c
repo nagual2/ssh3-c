@@ -80,15 +80,21 @@ s3_trust_disallows_push(s3_trust_disallows_t *dis, PCCERT_CONTEXT ctx)
 
     if (dis->n == dis->cap) {
 
-        dis->cap = dis->cap != 0 ? dis->cap * 2 : 32;
+        /* the cap moves onto the grown pointer only (P6S-20): the
+         * bump before the realloc left the doubled cap on the failed
+         * grow - the next push wrote past the old array on the OOM
+         * path */
 
-        grown = realloc(dis->items, dis->cap * sizeof(s3_trust_disallow_t));
+        unsigned newcap = dis->cap != 0 ? dis->cap * 2 : 32;
+
+        grown = realloc(dis->items, newcap * sizeof(s3_trust_disallow_t));
 
         if (grown == NULL) {
             return -1;
         }
 
         dis->items = grown;
+        dis->cap = newcap;
     }
 
     der = s3_alloc(ctx->cbCertEncoded, NULL);
@@ -121,8 +127,8 @@ s3_trust_store_walk(HCERTSTORE wstore, X509_STORE *store, const s3_trust_disallo
         const u_char *der;
         X509         *x509;
 
-        if (dis->n != 0 && s3_trust_disallows_hit(dis, ctx->pbCertEncoded,
-                                                  (size_t)ctx->cbCertEncoded)) {
+        if (dis->n != 0 &&
+            s3_trust_disallows_hit(dis, ctx->pbCertEncoded, (size_t)ctx->cbCertEncoded)) {
             (*skipped)++;
             continue;
         }
@@ -175,11 +181,9 @@ s3_trust_system_paths_apply(SSL_CTX *ctx, s3_log_t *log)
     s3_trust_disallows_t  dis;
     X509_STORE           *store;
     unsigned              added = 0, skipped = 0;
-    static const wchar_t *names[] = { L"ROOT", L"CA" };
+    static const wchar_t *names[] = {L"ROOT", L"CA"};
     unsigned              i, scope;
-    static const DWORD    scopes[] = {
-        CERT_SYSTEM_STORE_CURRENT_USER, CERT_SYSTEM_STORE_LOCAL_MACHINE
-    };
+    static const DWORD scopes[] = {CERT_SYSTEM_STORE_CURRENT_USER, CERT_SYSTEM_STORE_LOCAL_MACHINE};
 
     if (ctx == NULL) {
         return S3_ERROR;
@@ -187,18 +191,27 @@ s3_trust_system_paths_apply(SSL_CTX *ctx, s3_log_t *log)
 
     memset(&dis, 0, sizeof(dis));
 
-    /* the deny list first: the exact-DER set the filter rides */
+    /* the deny list first: the exact-DER set the filter rides; both
+     * scopes walk like the trust stores do (P6S-21 - the
+     * CertOpenSystemStoreW form reads the CurrentUser group alone,
+     * the enterprise deny list of the LocalMachine stayed unseen) */
 
-    wstore = CertOpenSystemStoreW(0, L"Disallowed");
+    for (i = 0; i < sizeof(scopes) / sizeof(scopes[0]); i++) {
 
-    if (wstore != NULL) {
+        wstore = CertOpenStore(CERT_STORE_PROV_SYSTEM_W, X509_ASN_ENCODING | PKCS_7_ASN_ENCODING, 0,
+                               scopes[i], L"Disallowed");
+
+        if (wstore == NULL) {
+            continue;
+        }
+
         s3_trust_store_disallowed_walk(wstore, &dis);
         CertCloseStore(wstore, 0);
+    }
 
-        if (dis.n != 0) {
-            s3_log_error(S3_LOG_INFO, log, 0, "the system deny list carries %ui entries",
-                         (s3_uint_t)dis.n);
-        }
+    if (dis.n != 0) {
+        s3_log_error(S3_LOG_INFO, log, 0, "the system deny list carries %ui entries",
+                     (s3_uint_t)dis.n);
     }
 
     store = SSL_CTX_get_cert_store(ctx);
@@ -217,9 +230,9 @@ s3_trust_system_paths_apply(SSL_CTX *ctx, s3_log_t *log)
 
         for (i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
 
-            wstore = CertOpenStore(CERT_STORE_PROV_SYSTEM_W,
-                                   X509_ASN_ENCODING | PKCS_7_ASN_ENCODING, 0,
-                                   scopes[scope], names[i]);
+            wstore =
+                CertOpenStore(CERT_STORE_PROV_SYSTEM_W, X509_ASN_ENCODING | PKCS_7_ASN_ENCODING, 0,
+                              scopes[scope], names[i]);
 
             if (wstore == NULL) {
                 s3_log_error(S3_LOG_WARN, log, (s3_err_t)GetLastError(),
