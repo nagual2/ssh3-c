@@ -36,6 +36,13 @@ struct s3_ssh3_session_park_s {
     char                   agent_path[256];
     s3_uint_t              compress_alg;
 
+    /* the verdict of the parked life (P6S-18): the reap answers once,
+     * the code and the signal stay on the record for the diag */
+
+    unsigned reaped : 1;
+    uint64_t reap_code;
+    char     reap_signal[24];
+
     /* the output ring of the parked life (the drop-oldest on full) */
 
     u_char ring[S3_SSH3_PARK_RING_SIZE];
@@ -54,6 +61,14 @@ static unsigned                 s3_park_count;
 
 static void s3_park_kill_locked(s3_ssh3_session_park_t *p);
 static void s3_park_drain_cb(void *ctx);
+static void s3_park_ring_append(s3_ssh3_session_park_t *p, const u_char *buf, size_t len);
+static int  s3_park_token_eq(const char *a, const char *b);
+
+unsigned
+s3_ssh3_session_park_max(void)
+{
+    return s3_park_max;
+}
 
 void
 s3_ssh3_session_park_setup(unsigned max, unsigned lifetime_sec)
@@ -65,15 +80,23 @@ s3_ssh3_session_park_setup(unsigned max, unsigned lifetime_sec)
     }
 
     /* the live records die on any re-setup (the tests and the daemon
-     * reload shape); the production rides one setup at the main */
+     * reload shape); the production rides one setup at the main - the
+     * reload loss rides the operator's stderr once (P6S-19) */
 
     if (s3_park_table != NULL) {
-        unsigned i;
+        unsigned i, live = 0;
 
         for (i = 0; i < s3_park_max; i++) {
+
             if (s3_park_table[i] != NULL) {
+                live++;
                 s3_park_kill_locked(s3_park_table[i]);
             }
+        }
+
+        if (live > 0) {
+            s3_log_error(S3_LOG_WARN, &s3_stderr_log, 0,
+                         "the park re-setup killed %u live parked sessions", live);
         }
 
         free(s3_park_table);
@@ -107,6 +130,54 @@ s3_park_drain_cb(void *ctx)
     s3_ssh3_session_park_t *p = ctx;
 
     s3_ssh3_session_park_drain(p);
+}
+
+/* the token compare of the fixed 32-hex shape: the constant-time
+ * walk of both tails (P6S-15 - the strcmp shortcut leaks the match
+ * length to a timed attach probe); the caller token of another
+ * length mismatches before the walk - the stored token rides the
+ * fixed shape since the add gate, the caller's own strlen is no
+ * oracle */
+
+static int
+s3_park_token_eq(const char *a, const char *b)
+{
+    unsigned d = 0;
+    size_t   i;
+
+    if (strlen(a) != S3_SSH3_PARK_TOKEN_LEN || strlen(b) != S3_SSH3_PARK_TOKEN_LEN) {
+        return 0;
+    }
+
+    for (i = 0; i < S3_SSH3_PARK_TOKEN_LEN; i++) {
+        d |= (unsigned)(u_char)a[i] ^ (unsigned)(u_char)b[i];
+    }
+
+    return d == 0;
+}
+
+/* the ring append, the drop-oldest on the full ring */
+
+static void
+s3_park_ring_append(s3_ssh3_session_park_t *p, const u_char *buf, size_t len)
+{
+    size_t k;
+
+    if (len >= sizeof(p->ring)) {
+        len = sizeof(p->ring);
+    }
+
+    if (p->ring_len + len > sizeof(p->ring)) {
+        size_t drop = p->ring_len + len - sizeof(p->ring);
+
+        p->ring_head = (p->ring_head + drop) % sizeof(p->ring);
+        p->ring_len -= drop;
+    }
+
+    for (k = 0; k < len; k++) {
+        p->ring[(p->ring_head + p->ring_len) % sizeof(p->ring)] = buf[k];
+        p->ring_len++;
+    }
 }
 
 static void
@@ -165,6 +236,15 @@ s3_ssh3_session_park_add(s3_pool_t *watch_pool, s3_log_t *log, s3_pool_t *sess_p
         return NULL;
     }
 
+    /* the identity and the token are the attach keys (P6S-16): the
+     * unrepresentable shapes refuse the record whole - the truncated
+     * user of a 127-char prefix would attach foreign, the token rides
+     * the fixed 32-hex of the daemon generator */
+
+    if (strlen(token) != S3_SSH3_PARK_TOKEN_LEN || strlen(user) >= S3_PARK_USER_MAX) {
+        return NULL;
+    }
+
     s3_ssh3_session_park_sweep(now);
 
     if (s3_park_count >= s3_park_max) {
@@ -203,16 +283,29 @@ s3_ssh3_session_park_add(s3_pool_t *watch_pool, s3_log_t *log, s3_pool_t *sess_p
         return NULL;
     }
 
-    strncpy(p->user, user, sizeof(p->user) - 1);
-    strncpy(p->token, token, sizeof(p->token) - 1);
-    strncpy(p->agent_path, agent_path != NULL ? agent_path : "", sizeof(p->agent_path) - 1);
+    memcpy(p->user, user, strlen(user) + 1);
+    memcpy(p->token, token, S3_SSH3_PARK_TOKEN_LEN + 1);
     p->compress_alg = compress_alg;
     p->sess_pool = sess_pool;
     p->sess = sess;
-    (void)log;
-    (void)watch_pool;
+
+    if (agent_path != NULL && agent_path[0] != '\0') {
+
+        /* the truncated agent socket lands a dead socket on the
+         * re-attach - the operator learns it (P6S-16) */
+
+        if (strlen(agent_path) >= sizeof(p->agent_path)) {
+            s3_log_error(S3_LOG_WARN, log, 0,
+                         "the agent path exceeds the park record, the re-attach agent rides lost");
+        }
+
+        strncpy(p->agent_path, agent_path, sizeof(p->agent_path) - 1);
+    }
+
     p->parked_at = now;
     p->used = 1;
+
+    (void)watch_pool;
 
     /*
      * the parked drain takes the seat of the old channel pump: the
@@ -295,13 +388,22 @@ s3_ssh3_session_park_find(const char *user, const char *token, time_t now)
         }
 
         if (getenv("S3_PARK_DIAG") != NULL) {
-            fprintf(stderr, "PARK-DIAG find rec-user=%s rec-token=%s vs user=%s token=%s\n",
-                    p->user, p->token, user != NULL ? user : "NULL", token);
+            fprintf(stderr,
+                    "PARK-DIAG find rec-user=%s rec-token=%s vs user=%s token=%s"
+                    " reaped=%u code=%llu signal=%s\n",
+                    p->user, p->token, user != NULL ? user : "NULL", token, p->reaped,
+                    (unsigned long long)p->reap_code, p->reap_signal);
             fflush(stderr);
         }
 
-        if (strcmp(p->token, token) == 0 &&
-            (p->user[0] == '\0' || (user != NULL && strcmp(p->user, user) == 0))) {
+        /* the strict identity (P6S-15): the empty-user record (the
+         * ghost identity of the daemon) answers the token-only lookup
+         * alone - the named user never grabs the foreign slot on a
+         * guessed or stolen token */
+
+        if (s3_park_token_eq(p->token, token) &&
+            ((user == NULL && p->user[0] == '\0') ||
+             (user != NULL && p->user[0] != '\0' && strcmp(p->user, user) == 0))) {
             return p;
         }
     }
@@ -356,7 +458,7 @@ s3_ssh3_session_park_drain(s3_ssh3_session_park_t *p)
 {
     s3_ssh3_session_srv_t *s = p->sess;
     u_char                 buf[4096];
-    ssize_t                r;
+    ssize_t                r, e;
     uint64_t               code;
     s3_str_t               name;
     unsigned               core;
@@ -367,67 +469,49 @@ s3_ssh3_session_park_drain(s3_ssh3_session_park_t *p)
 
     for (;;) {
 
+        /* the stdout rides the ring before the stderr read (P6S-14):
+         * the shared scratch of the two reads overwrote the stdout
+         * bytes - the ring carried the stderr twice and the stdout
+         * never landed */
+
         r = s3_ssh3_session_srv_read_output(s, buf, sizeof(buf));
+
+        if (r > 0) {
+            s3_park_ring_append(p, buf, (size_t)r);
+        }
 
         /* the stderr pipe of the pipe-shaped sessions (the exec runs
          * without a pty) drains into the same ring */
 
-        {
-            ssize_t e = s3_ssh3_session_srv_read_stderr(s, buf, sizeof(buf));
+        e = s3_ssh3_session_srv_read_stderr(s, buf, sizeof(buf));
 
-            if (e > 0) {
-
-                if ((size_t)e >= sizeof(p->ring)) {
-                    e = sizeof(p->ring);
-                }
-
-                if (p->ring_len + (size_t)e > sizeof(p->ring)) {
-                    size_t drop = p->ring_len + (size_t)e - sizeof(p->ring);
-
-                    p->ring_head = (p->ring_head + drop) % sizeof(p->ring);
-                    p->ring_len -= drop;
-                }
-
-                for (ssize_t k = 0; k < e; k++) {
-                    p->ring[(p->ring_head + p->ring_len) % sizeof(p->ring)] = buf[k];
-                    p->ring_len++;
-                }
-            }
+        if (e > 0) {
+            s3_park_ring_append(p, buf, (size_t)e);
         }
 
         if (getenv("S3_PARK_DIAG") != NULL) {
-            fprintf(stderr, "PARK-DIAG drain r=%zd\n", r);
+            fprintf(stderr, "PARK-DIAG drain r=%zd e=%zd\n", r, e);
             fflush(stderr);
         }
 
         if (r <= 0) {
             break;
         }
-
-        /* the ring append, the drop-oldest on the full ring */
-
-        if ((size_t)r >= sizeof(p->ring)) {
-            r = sizeof(p->ring);
-        }
-
-        if (p->ring_len + (size_t)r > sizeof(p->ring)) {
-            size_t drop = p->ring_len + (size_t)r - sizeof(p->ring);
-
-            p->ring_head = (p->ring_head + drop) % sizeof(p->ring);
-            p->ring_len -= drop;
-        }
-
-        for (ssize_t k = 0; k < r; k++) {
-            p->ring[(p->ring_head + p->ring_len) % sizeof(p->ring)] = buf[k];
-            p->ring_len++;
-        }
     }
 
     /* the parked child may exit while parked: the verdict rides the
-     * re-attach pump pass, the fds close here */
+     * re-attach pump pass, the fds close here; the code and the
+     * signal stay on the record for the diag (P6S-18) */
 
     if (s3_ssh3_session_srv_reap(s, &code, &name, &core) == S3_OK) {
         s->exited = 1;
+
+        p->reaped = 1;
+        p->reap_code = code;
+        snprintf(
+            p->reap_signal, sizeof(p->reap_signal), "%.*s",
+            (int)(name.len < sizeof(p->reap_signal) - 1 ? name.len : sizeof(p->reap_signal) - 1),
+            name.data != NULL ? (const char *)name.data : "");
     }
 }
 

@@ -3771,6 +3771,15 @@ s3_srv_session_teardown(s3_srv_h3_channel_t *ch)
             ch->sess = NULL;
             return;
         }
+
+        /* the declined record of the configured lot rides the log
+         * (P6S-17): the session still ends - an unrecorded orphan
+         * would hold the fds and the reaping with no owner */
+
+        if (s3_ssh3_session_park_max() > 0) {
+            s3_log_error(S3_LOG_WARN, &s3_srv_log, 0,
+                         "the session park declined, the session ends");
+        }
     }
 
     /* the slot ends with the session (the parked leg returned above,
@@ -7080,6 +7089,14 @@ s3_srv_h3_channel_read(s3_event_t *ev)
 
                     ch->sess_pool = NULL;
                     ch->sess = NULL;
+
+                } else if (s3_ssh3_session_park_max() > 0) {
+
+                    /* the declined record of the configured lot rides
+                     * the log (P6S-17) */
+
+                    s3_log_error(S3_LOG_WARN, &s3_srv_log, 0,
+                                 "the session park declined, the session ends");
                 }
             }
 

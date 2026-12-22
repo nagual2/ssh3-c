@@ -38,6 +38,11 @@ void s3_ssh3_session_park_setup(unsigned max, unsigned lifetime_sec);
 
 unsigned s3_ssh3_session_park_count(void);
 
+/* the configured cap: 0 rides the disabled lot (the caller separates
+ * the disabled shape from the declined record of the configured one) */
+
+unsigned s3_ssh3_session_park_max(void);
+
 /*
  * moves the session into the lot: the record takes over the pool and
  * the session pointers, arms the parked drain (the pty master keeps

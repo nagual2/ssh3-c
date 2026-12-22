@@ -24,6 +24,14 @@
 
 #define PARK_DEADLINE_MS 4000
 
+/* the protocol token shape: the 32 hex of the daemon-generated 16
+ * bytes (P6S-16 pins the length on the add) */
+
+#define TOK_A "deadbeef000000000000000000000000"
+#define TOK_B "cafe0000000000000000000000000000"
+#define TOK_C "beef0000000000000000000000000000"
+#define TOK_G "feed0000000000000000000000000000"
+
 static s3_log_t s3_park_log;
 
 static s3_pool_t *
@@ -133,13 +141,67 @@ s3_test_park_roundtrip(void)
     /* the token must match both halves: the wrong token and the wrong
      * user find nothing */
 
-    rec = s3_ssh3_session_park_add(watch_pool, &s3_park_log, pool, &s, "tester", "deadbeef", NULL,
-                                   0, now);
+    rec =
+        s3_ssh3_session_park_add(watch_pool, &s3_park_log, pool, &s, "tester", TOK_A, NULL, 0, now);
     S3_ASSERT(rec != NULL);
     S3_ASSERT(s3_park_child_alive(s.pid));
 
     S3_ASSERT(s3_ssh3_session_park_find("tester", "ffffffff", now + 1) == NULL);
-    S3_ASSERT(s3_ssh3_session_park_find("other", "deadbeef", now + 1) == NULL);
+    S3_ASSERT(s3_ssh3_session_park_find("other", TOK_A, now + 1) == NULL);
+
+    /* the unrepresentable identity refuses the record whole (P6S-16):
+     * the 200-char user and the short token ride no slot - the
+     * truncated user of a 127-char prefix would attach foreign */
+
+    {
+        char big_user[256];
+
+        memset(big_user, 'u', sizeof(big_user) - 1);
+        big_user[sizeof(big_user) - 1] = '\0';
+
+        S3_ASSERT(s3_ssh3_session_park_add(watch_pool, &s3_park_log, pool, &s, big_user, TOK_A,
+                                           NULL, 0, now + 1) == NULL);
+        S3_ASSERT(s3_ssh3_session_park_add(watch_pool, &s3_park_log, pool, &s, "tester", "short",
+                                           NULL, 0, now + 1) == NULL);
+    }
+
+    /* the ghost identity (the empty-user record): the named user
+     * never grabs it on a matching token, the token-only lookup does
+     * (P6S-15) */
+
+    {
+        s3_pool_t              *pool2, *watch2;
+        s3_event_ctx_t          ctx2;
+        s3_ssh3_session_srv_t   s2;
+        s3_ssh3_session_park_t *rec2;
+        int                     pid2;
+
+        pool2 = s3_park_make_pool();
+        S3_ASSERT(pool2 != NULL);
+
+        watch2 = s3_park_make_pool();
+        S3_ASSERT(watch2 != NULL);
+        S3_ASSERT(s3_event_ctx_init(&ctx2, &s3_park_log) == S3_OK);
+
+        S3_ASSERT(s3_park_spawn_shell(pool2, &s2) == S3_OK);
+        pid2 = s2.pid;
+
+        rec2 =
+            s3_ssh3_session_park_add(watch2, &s3_park_log, pool2, &s2, "", TOK_G, NULL, 0, now + 1);
+        S3_ASSERT(rec2 != NULL);
+
+        S3_ASSERT(s3_ssh3_session_park_find("mallory", TOK_G, now + 2) == NULL);
+        S3_ASSERT(s3_ssh3_session_park_find(NULL, TOK_G, now + 2) == rec2);
+        S3_ASSERT(s3_ssh3_session_park_find("tester", TOK_G, now + 2) == NULL);
+
+        s3_ssh3_session_park_take(rec2, &back_pool, &back_sess, NULL, 0, &back_alg);
+
+        (void)kill((pid_t)pid2, SIGKILL);
+        (void)waitpid((pid_t)pid2, NULL, 0);
+        s3_destroy_pool(pool2);
+        s3_destroy_pool(watch2);
+        s3_event_ctx_shutdown(&ctx2);
+    }
 
     /* the drain while parked: the shell banner/prompt landed in the
      * ring, the take hands the ownership back with the same child */
@@ -168,7 +230,7 @@ s3_test_park_roundtrip(void)
 
     /* the table slot is free after the take */
 
-    S3_ASSERT(s3_ssh3_session_park_find("tester", "deadbeef", now + 2) == NULL);
+    S3_ASSERT(s3_ssh3_session_park_find("tester", TOK_A, now + 2) == NULL);
 
     (void)kill((pid_t)s.pid, SIGKILL);
     (void)waitpid((pid_t)s.pid, NULL, 0);
@@ -197,7 +259,7 @@ s3_test_park_expiry(void)
     S3_ASSERT(s3_park_spawn_shell(pool, &s) == S3_OK);
     pid = s.pid;
 
-    rec = s3_ssh3_session_park_add(pool, &s3_park_log, pool, &s, "tester", "cafe", NULL, 0,
+    rec = s3_ssh3_session_park_add(pool, &s3_park_log, pool, &s, "tester", TOK_B, NULL, 0,
                                    time(NULL));
     S3_ASSERT(rec != NULL);
 
@@ -206,7 +268,7 @@ s3_test_park_expiry(void)
     /* the lazy sweep rides the find: the expired child is killed and
      * reaped, the lookup answers nothing */
 
-    S3_ASSERT(s3_ssh3_session_park_find("tester", "cafe", time(NULL)) == NULL);
+    S3_ASSERT(s3_ssh3_session_park_find("tester", TOK_B, time(NULL)) == NULL);
     S3_ASSERT(!s3_park_child_alive(pid));
 
     /* the pool died with the record: the lot owns it since the add */
@@ -239,7 +301,7 @@ s3_test_park_cap_eviction(void)
         S3_ASSERT(s3_park_spawn_shell(pools[i], &ss[i]) == S3_OK);
         pids[i] = ss[i].pid;
 
-        snprintf(token, sizeof(token), "tok%02d", i);
+        snprintf(token, sizeof(token), "%032d", i);
 
         rec = s3_ssh3_session_park_add(pools[i], &s3_park_log, pools[i], &ss[i], "tester", token,
                                        NULL, 0, time(NULL));
@@ -252,9 +314,12 @@ s3_test_park_cap_eviction(void)
     S3_ASSERT(s3_park_child_alive(pids[1]));
     S3_ASSERT(s3_park_child_alive(pids[2]));
 
-    S3_ASSERT(s3_ssh3_session_park_find("tester", "tok00", time(NULL)) == NULL);
-    S3_ASSERT(s3_ssh3_session_park_find("tester", "tok01", time(NULL)) != NULL);
-    S3_ASSERT(s3_ssh3_session_park_find("tester", "tok02", time(NULL)) != NULL);
+    S3_ASSERT(s3_ssh3_session_park_find("tester", "00000000000000000000000000000000", time(NULL)) ==
+              NULL);
+    S3_ASSERT(s3_ssh3_session_park_find("tester", "00000000000000000000000000000001", time(NULL)) !=
+              NULL);
+    S3_ASSERT(s3_ssh3_session_park_find("tester", "00000000000000000000000000000002", time(NULL)) !=
+              NULL);
 
     /* the teardown sweep: everything in the lot dies */
 
@@ -282,12 +347,126 @@ s3_test_park_disabled(void)
     s3_ssh3_session_park_setup(0, 0); /* the disabled lot */
 
     S3_ASSERT(s3_park_spawn_shell(pool, &s) == S3_OK);
-    S3_ASSERT(s3_ssh3_session_park_add(pool, &s3_park_log, pool, &s, "tester", "beef", NULL, 0,
+    S3_ASSERT(s3_ssh3_session_park_add(pool, &s3_park_log, pool, &s, "tester", TOK_C, NULL, 0,
                                        time(NULL)) == NULL);
 
     (void)kill((pid_t)s.pid, SIGKILL);
     (void)waitpid((pid_t)s.pid, NULL, 0);
     s3_destroy_pool(pool);
+
+    return s3_test_failures;
+}
+
+/* the pipe-shaped exec session drains both streams into the ring
+ * whole (P6S-14): the shared scratch of the two reads used to
+ * overwrite the stdout bytes - the ring carried the stderr twice */
+
+static int
+s3_test_park_exec_drain(void)
+{
+    s3_pool_t              *pool, *watch_pool;
+    s3_event_ctx_t          ctx;
+    s3_ssh3_session_srv_t   s;
+    s3_ssh3_session_park_t *rec;
+    static const s3_str_t   cmd = s3_string("echo PARK-OUT; echo PARK-ERR 1>&2; sleep 30");
+    u_char                  ring[S3_SSH3_PARK_RING_SIZE];
+    size_t                  n, i, out_n = 0, err_n = 0;
+
+    pool = s3_park_make_pool();
+    S3_ASSERT(pool != NULL);
+
+    watch_pool = s3_park_make_pool();
+    S3_ASSERT(watch_pool != NULL);
+    S3_ASSERT(s3_event_ctx_init(&ctx, &s3_park_log) == S3_OK);
+
+    s3_ssh3_session_park_setup(2, 60);
+
+    S3_ASSERT(s3_ssh3_session_srv_init(&s, pool) == S3_OK);
+    S3_ASSERT(s3_ssh3_session_srv_exec(&s, "/bin/sh", &cmd) == S3_OK);
+
+    /* both pipes hold the flushed lines before the park - the first
+     * drain reads the two streams back to back (the deterministic
+     * corruption shape of the shared scratch) */
+
+    usleep(150 * 1000);
+
+    rec = s3_ssh3_session_park_add(watch_pool, &s3_park_log, pool, &s, "tester", TOK_A, NULL, 0,
+                                   time(NULL));
+    S3_ASSERT(rec != NULL);
+
+    /* the child keeps running (the sleep holds it), the second drain
+     * pass picks the flush tails */
+
+    usleep(150 * 1000);
+    s3_ssh3_session_park_drain(rec);
+
+    n = s3_ssh3_session_park_ring_take(rec, ring, sizeof(ring));
+
+    for (i = 0; i + 8 <= n; i++) {
+
+        if (memcmp(ring + i, "PARK-OUT", 8) == 0) {
+            out_n++;
+        }
+
+        if (memcmp(ring + i, "PARK-ERR", 8) == 0) {
+            err_n++;
+        }
+    }
+
+    S3_ASSERT(out_n == 1);
+    S3_ASSERT(err_n == 1);
+
+    {
+        s3_pool_t             *back_pool = NULL;
+        s3_ssh3_session_srv_t *back_sess = NULL;
+        s3_uint_t              back_alg = 0;
+
+        s3_ssh3_session_park_take(rec, &back_pool, &back_sess, NULL, 0, &back_alg);
+    }
+
+    (void)kill((pid_t)s.pid, SIGKILL);
+    (void)waitpid((pid_t)s.pid, NULL, 0);
+    s3_destroy_pool(pool);
+    s3_destroy_pool(watch_pool);
+    s3_event_ctx_shutdown(&ctx);
+
+    return s3_test_failures;
+}
+
+/* the re-setup of the configured lot kills the live records (the
+ * P6S-19 reload shape) - the loss rides the operator warn now, the
+ * count resets */
+
+static int
+s3_test_park_resetup(void)
+{
+    s3_pool_t              *pool;
+    s3_event_ctx_t          ctx;
+    s3_ssh3_session_srv_t   s;
+    s3_ssh3_session_park_t *rec;
+    int                     pid;
+
+    pool = s3_park_make_pool();
+    S3_ASSERT(pool != NULL);
+    S3_ASSERT(s3_event_ctx_init(&ctx, &s3_park_log) == S3_OK);
+
+    s3_ssh3_session_park_setup(2, 60);
+
+    S3_ASSERT(s3_park_spawn_shell(pool, &s) == S3_OK);
+    pid = s.pid;
+
+    rec = s3_ssh3_session_park_add(pool, &s3_park_log, pool, &s, "tester", TOK_A, NULL, 0,
+                                   time(NULL));
+    S3_ASSERT(rec != NULL);
+    S3_ASSERT(s3_park_child_alive(pid));
+
+    s3_ssh3_session_park_setup(4, 60);
+
+    S3_ASSERT(!s3_park_child_alive(pid));
+    S3_ASSERT(s3_ssh3_session_park_count() == 0);
+
+    s3_ssh3_session_park_setup(0, 0);
+    s3_event_ctx_shutdown(&ctx);
 
     return s3_test_failures;
 }
@@ -299,6 +478,8 @@ test_session_park(void)
     (void)s3_test_park_expiry();
     (void)s3_test_park_cap_eviction();
     (void)s3_test_park_disabled();
+    (void)s3_test_park_exec_drain();
+    (void)s3_test_park_resetup();
 
     return s3_test_failures;
 }
