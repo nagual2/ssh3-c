@@ -211,6 +211,7 @@ static unsigned s3_srv_utmp = 1;
  */
 
 static const char *s3_srv_client_cert_ca;
+static unsigned    s3_srv_client_cert_none; /* the explicit --client-cert none (P6A-01) */
 static int         s3_srv_client_cert_require; /* -1 none-default, 0 none, 1 optional, 2 require */
 
 /*
@@ -2867,7 +2868,7 @@ s3_srv_h3_respond(s3_srv_preauth_t *pa, s3_connection_t *pc)
              * optional absence falls to the other backends, the
              * failed verification refuses */
 
-            if (s3_srv_client_cert_ca != NULL) {
+            if (s3_srv_client_cert_ca != NULL && !s3_srv_client_cert_none) {
 
                 long          ccerr = 0;
                 u_char       *ccder = NULL;
@@ -8748,7 +8749,7 @@ main(int argc, char **argv)
                 s3_srv_client_cert_require = 0;
 
                 if (strcmp(argv[n + 1], "none") == 0) {
-                    ;
+                    s3_srv_client_cert_none = 1;
                 } else if (strcmp(argv[n + 1], "optional") == 0) {
                     s3_srv_client_cert_require = 1;
                 } else if (strcmp(argv[n + 1], "require") == 0) {
@@ -9642,7 +9643,18 @@ main(int argc, char **argv)
         return 1;
     }
 
-    if (s3_srv_client_cert_ca != NULL &&
+    /* the explicit none wins over the ca file (P6A-01): the policy
+     * used to degrade to the optional shape - the CertificateRequest
+     * rode and the certificate authenticated past the "none" the
+     * operator set "just in case" */
+
+    if (s3_srv_client_cert_none && s3_srv_client_cert_ca != NULL) {
+        s3_log_error(S3_LOG_WARN, &s3_srv_log, 0,
+                     "--client-cert none keeps the client certificates off,"
+                     " the --client-cert-ca file rides unused");
+    }
+
+    if (s3_srv_client_cert_ca != NULL && !s3_srv_client_cert_none &&
         s3_ssl_server_client_cert(s3_srv_conf.ssl, s3_srv_client_cert_ca,
                                   s3_srv_client_cert_require == 2) != S3_OK) {
         s3_log_error(S3_LOG_ERR, &s3_srv_log, 0, "the client cert wiring failed");

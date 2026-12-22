@@ -48,48 +48,117 @@ usage(FILE *out)
                  "  rotate\n"
                  "              back the state aside, fresh root; the old\n"
                  "              certs need the re-issuance\n\n"
-                 "the state directory: SSH3_CA_DIR or ~/.ssh3/ca\n");
+                 "the state directory: SSH3_CA_DIR, the remembered init "
+                 "<dir> (~/.ssh3/ca.dir) or ~/.ssh3/ca\n");
 }
 
-/* the state directory: the env rides first, the home second */
+/* the home of the user (the marker and the default state live here) */
+
+static int
+s3_ca_home(char *buf, size_t len)
+{
+#if (S3_WIN32)
+    const char *home = getenv("USERPROFILE");
+
+    if (home == NULL || home[0] == '\0') {
+        return -1;
+    }
+
+    (void)snprintf(buf, len, "%s", home);
+
+    return 0;
+#else
+    const char *home = getenv("HOME");
+
+    if (home == NULL || home[0] == '\0') {
+        struct passwd *pw = getpwuid(getuid());
+
+        if (pw == NULL || pw->pw_dir == NULL) {
+            return -1;
+        }
+
+        home = pw->pw_dir;
+    }
+
+    (void)snprintf(buf, len, "%s", home);
+
+    return 0;
+#endif
+}
+
+/* the state directory: the env rides first, the remembered init
+ * <dir> marker second (P6A-02 - the explicit init used to create a
+ * root no later command ever saw), the home default last */
 
 static int
 s3_ca_dir(char *buf, size_t len)
 {
     const char *env = getenv("SSH3_CA_DIR");
+    char        home[512], marker[640], line[512];
+    FILE       *f;
 
     if (env != NULL && env[0] != '\0') {
         (void)snprintf(buf, len, "%s", env);
         return 0;
     }
 
-#if (S3_WIN32)
-    {
-        const char *home = getenv("USERPROFILE");
+    if (s3_ca_home(home, sizeof(home)) != 0) {
+        return -1;
+    }
 
-        if (home == NULL || home[0] == '\0') {
+    /* the explicit bound compose: the format-truncation tripwire of
+     * gcc reads the unknown len against the home tail */
+
+    {
+        size_t hn = strlen(home);
+        size_t tail = hn + (sizeof("\\.ssh3\\ca") > sizeof("/.ssh3/ca")
+                                ? sizeof("\\.ssh3\\ca")
+                                : sizeof("/.ssh3/ca"));
+
+        if (tail > len) {
             return -1;
         }
-
-        (void)snprintf(buf, len, "%s\\.ssh3\\ca", home);
     }
+
+#if (S3_WIN32)
+    (void)snprintf(marker, sizeof(marker), "%s\\.ssh3\\ca.dir", home);
 #else
-    {
-        const char *home = getenv("HOME");
+    (void)snprintf(marker, sizeof(marker), "%s/.ssh3/ca.dir", home);
+#endif
 
-        if (home == NULL || home[0] == '\0') {
-            struct passwd *pw = getpwuid(getuid());
+    f = fopen(marker, "r");
 
-            if (pw == NULL || pw->pw_dir == NULL) {
-                return -1;
+    if (f != NULL) {
+
+        if (fgets(line, sizeof(line), f) != NULL) {
+
+            size_t n = strlen(line);
+
+            while (n > 0 && (line[n - 1] == '\n' || line[n - 1] == '\r')) {
+                line[--n] = '\0';
             }
 
-            home = pw->pw_dir;
+            if (n > 0) {
+                (void)snprintf(buf, len, "%s", line);
+                (void)fclose(f);
+                return 0;
+            }
         }
 
-        (void)snprintf(buf, len, "%s/.ssh3/ca", home);
+        (void)fclose(f);
     }
+
+    {
+        size_t hn = strlen(home);
+
+#if (S3_WIN32)
+        (void)memcpy(buf, home, hn);
+        (void)memcpy(buf + hn, "\\.ssh3\\ca", sizeof("\\.ssh3\\ca"));
+#else
+        (void)memcpy(buf, home, hn);
+        (void)memcpy(buf + hn, "/.ssh3/ca", sizeof("/.ssh3/ca"));
 #endif
+    }
 
     return 0;
 }
@@ -97,7 +166,7 @@ s3_ca_dir(char *buf, size_t len)
 int
 main(int argc, char **argv)
 {
-    char dir[512];
+    char dir[512], home[512];
 
     if (argc < 2 || strcmp(argv[1], "-h") == 0 || strcmp(argv[1], "--help") == 0) {
         usage(stdout);
@@ -123,6 +192,31 @@ main(int argc, char **argv)
         }
 
         printf("the CA state of %s rides: ca.key + ca.pem + index\n", target);
+
+        /* the explicit directory rides the marker (P6A-02): the
+         * following commands open the same root - the unremembered
+         * init signed with the stale home root silently */
+
+        if (strcmp(target, dir) != 0 && s3_ca_home(home, sizeof(home)) == 0) {
+            char marker[640];
+            FILE *f;
+
+#if (S3_WIN32)
+            (void)snprintf(marker, sizeof(marker), "%s\\.ssh3\\ca.dir", home);
+#else
+            (void)snprintf(marker, sizeof(marker), "%s/.ssh3/ca.dir", home);
+#endif
+
+            f = fopen(marker, "w");
+
+            if (f != NULL) {
+                (void)fprintf(f, "%s\n", target);
+                (void)fclose(f);
+
+                printf("the following commands ride %s (the marker rides the same file)\n",
+                       target);
+            }
+        }
 
         return 0;
     }

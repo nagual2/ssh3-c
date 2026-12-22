@@ -632,10 +632,24 @@ s3_test_udp_sendmsg_chain_fallback(void)
     *tail = cl;
     tail = &cl->next;
 
-    /* the whole chain goes out, the call returns with nothing left */
+    /* the whole chain goes out: the call returns with nothing left.
+     * The windows sndbuf is smaller than the linux one - the first
+     * pass stops on the WSAEWOULDBLOCK of the oversized fallback
+     * (WIN-UDP-1), the drained receiver frees the buffer and the
+     * walk resumes */
 
     out = s3_udp_sendmsg_chain(c, chain, 0);
-    S3_ASSERT(out == NULL);
+
+    {
+        int pass;
+
+        for (pass = 0; out != NULL && pass < 64; pass++) {
+            s3_test_udp_fb_drain(rsd);
+            out = s3_udp_sendmsg_chain(c, out, 0);
+        }
+
+        S3_ASSERT(out == NULL);
+    }
 
     s3_test_udp_fb_drain(rsd);
 
