@@ -66,11 +66,20 @@ typedef struct {
 } s3_h3_parse_field_rep_t;
 
 typedef struct {
-    s3_uint_t                          state;
-    s3_uint_t                          type;
-    s3_uint_t                          length;
-    s3_uint_t                          nfields;
-    size_t                             size;
+    s3_uint_t state;
+    s3_uint_t type;
+    s3_uint_t length;
+    s3_uint_t nfields;
+    size_t    size;
+
+    /* the budget of the whole connection (P6S-45): the per-section
+     * gates left the section count unbounded, the pool of the
+     * connection never resets - the totals bound the wire-to-pool
+     * growth across every section of the walk */
+
+    s3_uint_t nsections;
+    size_t    total_size;
+
     s3_h3_parse_varlen_int_t           vlint;
     s3_h3_parse_field_section_prefix_t prefix;
     s3_h3_parse_field_rep_t            field_rep;

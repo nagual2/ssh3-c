@@ -44,6 +44,15 @@
 #define S3_H3_MAX_FIELDS       128
 #define S3_H3_MAX_SECTION_SIZE 16384
 
+/* the connection-wide budget (P6S-45): the sections of one
+ * connection and their decoded bytes together - the per-section
+ * gates left the section count unbounded and the pool of the
+ * connection never resets (10000 sections of 16 KiB walked to
+ * 160 MiB before authentication) */
+
+#define S3_H3_MAX_CONN_SECTIONS     256
+#define S3_H3_MAX_CONN_SECTION_SIZE (1024u * 1024u)
+
 /* ssh3-c: NGX_MAX_INT_T_VALUE equivalent (s3_int_t is intptr_t) */
 #define S3_MAX_INT_T_VALUE 0x7fffffffffffffffLL
 
@@ -4621,7 +4630,10 @@ s3_h3_parse_headers(s3_connection_t *c, s3_h3_parse_headers_t *st, s3_buf_t *b)
             st->nfields++;
             st->size += st->field_rep.field.name.len + st->field_rep.field.value.len;
 
-            if (st->nfields > S3_H3_MAX_FIELDS || st->size > S3_H3_MAX_SECTION_SIZE) {
+            st->total_size += st->field_rep.field.name.len + st->field_rep.field.value.len;
+
+            if (st->nfields > S3_H3_MAX_FIELDS || st->size > S3_H3_MAX_SECTION_SIZE ||
+                st->total_size > S3_H3_MAX_CONN_SECTION_SIZE) {
                 s3_log_error(S3_LOG_INFO, c->log, 0, "client exceeded field section limit");
                 return S3_H3_ERR_EXCESSIVE_LOAD;
             }
@@ -4637,6 +4649,16 @@ s3_h3_parse_headers(s3_connection_t *c, s3_h3_parse_headers_t *st, s3_buf_t *b)
 done:
 
     s3_log_debug0(S3_LOG_DEBUG_EVENT, c->log, 0, "http3 parse headers done");
+
+    /* the section counter of the connection: a completed section
+     * rides the budget too - the empty-section spam counts (P6S-45) */
+
+    st->nsections++;
+
+    if (st->nsections > S3_H3_MAX_CONN_SECTIONS) {
+        s3_log_error(S3_LOG_INFO, c->log, 0, "client exceeded the connection field budget");
+        return S3_H3_ERR_EXCESSIVE_LOAD;
+    }
 
     if (st->prefix.insert_count > 0) {
         /*

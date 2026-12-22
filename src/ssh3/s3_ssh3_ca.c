@@ -447,10 +447,15 @@ s3_ssh3_ca_open(const char *dir, s3_pool_t *pool, s3_log_t *log, s3_ssh3_ca_t **
 }
 
 /* the SAN extension of the CSR copies onto the issued cert: the
- * server names ride what the operator asked in the request */
+ * server names ride what the operator asked in the request.  With
+ * the CN override active (strip_identity) the enrollee-built SAN
+ * loses the identity-bearing names (the spki uri and the email) -
+ * the mapper reads the spki first, a foreign spki in the CSR would
+ * hand a foreign identity past the pinned CN (P6S-01); the dns and
+ * the ip names ride */
 
 static s3_int_t
-s3_ca_copy_req_san(X509 *x, X509_REQ *req)
+s3_ca_copy_req_san(X509 *x, X509_REQ *req, s3_uint_t strip_identity)
 {
     STACK_OF(X509_EXTENSION) * exts;
     int i, n;
@@ -466,9 +471,79 @@ s3_ca_copy_req_san(X509 *x, X509_REQ *req)
     for (i = 0; i < n; i++) {
         X509_EXTENSION *ext = sk_X509_EXTENSION_value(exts, i);
         X509_EXTENSION *copy;
+        int             added;
 
         if (ext == NULL || OBJ_obj2nid(X509_EXTENSION_get_object(ext)) != NID_subject_alt_name) {
             continue;
+        }
+
+        added = 0;
+
+        if (strip_identity) {
+
+            GENERAL_NAMES *gns = X509V3_EXT_d2i(ext);
+            GENERAL_NAMES *keep;
+            int            k, gn_n;
+
+            if (gns == NULL) {
+                sk_X509_EXTENSION_pop_free(exts, X509_EXTENSION_free);
+                return S3_ERROR;
+            }
+
+            keep = sk_GENERAL_NAME_new_null();
+
+            if (keep == NULL) {
+                GENERAL_NAMES_free(gns);
+                sk_X509_EXTENSION_pop_free(exts, X509_EXTENSION_free);
+                return S3_ERROR;
+            }
+
+            gn_n = sk_GENERAL_NAME_num(gns);
+
+            for (k = 0; k < gn_n; k++) {
+
+                GENERAL_NAME *gn = sk_GENERAL_NAME_value(gns, k);
+                GENERAL_NAME *dup;
+
+                if (gn->type == GEN_URI || gn->type == GEN_EMAIL) {
+                    continue;
+                }
+
+                dup = ASN1_item_dup(ASN1_ITEM_rptr(GENERAL_NAME), gn);
+
+                if (dup == NULL || sk_GENERAL_NAME_push(keep, dup) == 0) {
+                    GENERAL_NAME_free(dup);
+                    sk_GENERAL_NAME_pop_free(keep, GENERAL_NAME_free);
+                    GENERAL_NAMES_free(gns);
+                    sk_X509_EXTENSION_pop_free(exts, X509_EXTENSION_free);
+                    return S3_ERROR;
+                }
+            }
+
+            GENERAL_NAMES_free(gns);
+
+            if (sk_GENERAL_NAME_num(keep) > 0) {
+                copy = X509V3_EXT_i2d(NID_subject_alt_name, 0, keep);
+
+                if (copy != NULL && X509_add_ext(x, copy, -1) == 1) {
+                    added = 1;
+                }
+
+                X509_EXTENSION_free(copy);
+                copy = NULL;
+
+                if (!added) {
+                    sk_GENERAL_NAME_pop_free(keep, GENERAL_NAME_free);
+                    sk_X509_EXTENSION_pop_free(exts, X509_EXTENSION_free);
+                    return S3_ERROR;
+                }
+            }
+
+            sk_GENERAL_NAME_pop_free(keep, GENERAL_NAME_free);
+
+            sk_X509_EXTENSION_pop_free(exts, X509_EXTENSION_free);
+
+            return S3_OK;
         }
 
         copy = X509_EXTENSION_dup(ext);
@@ -478,13 +553,15 @@ s3_ca_copy_req_san(X509 *x, X509_REQ *req)
             return S3_ERROR;
         }
 
-        if (X509_add_ext(x, copy, -1) != 1) {
-            X509_EXTENSION_free(copy);
+        added = (X509_add_ext(x, copy, -1) == 1);
+
+        X509_EXTENSION_free(copy);
+
+        if (!added) {
             sk_X509_EXTENSION_pop_free(exts, X509_EXTENSION_free);
             return S3_ERROR;
         }
 
-        X509_EXTENSION_free(copy);
         sk_X509_EXTENSION_pop_free(exts, X509_EXTENSION_free);
 
         return S3_OK;
@@ -597,7 +674,7 @@ s3_ssh3_ca_sign(s3_ssh3_ca_t *ca, const char *csr_path, const char *out_path, s3
         goto done;
     }
 
-    if (s3_ca_copy_req_san(x, req) != S3_OK) {
+    if (s3_ca_copy_req_san(x, req, is_client && user != NULL && user[0] != '\0') != S3_OK) {
         goto done;
     }
 

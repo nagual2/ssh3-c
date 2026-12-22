@@ -784,6 +784,8 @@ s3_int_t
 s3_ssh3_auth_cert_user(X509 *cert, char *buf, size_t cap)
 {
     GENERAL_NAMES *sans;
+    const char    *email = NULL;
+    size_t         email_len = 0;
     s3_int_t       rc = S3_DECLINED;
     int            i, n;
 
@@ -813,7 +815,10 @@ s3_ssh3_auth_cert_user(X509 *cert, char *buf, size_t cap)
                 text = (const char *)ASN1_STRING_get0_data(gn->d.uniformResourceIdentifier);
                 tlen = (size_t)ASN1_STRING_length(gn->d.uniformResourceIdentifier);
 
-                /* the spki:user form of the ssh3 uri canon */
+                /* the spki:user form of the ssh3 uri canon: the hit
+                 * ends the walk - the spki wins over every email the
+                 * certificate carries, wherever the entries sit in
+                 * the SAN order (P6S-54) */
 
                 if (tlen > 5 && s3_strncmp(text, "spki:", 5) == 0) {
                     text += 5;
@@ -826,21 +831,28 @@ s3_ssh3_auth_cert_user(X509 *cert, char *buf, size_t cap)
                     }
                 }
 
-            } else if (gn->type == GEN_EMAIL && rc == S3_DECLINED) {
+            } else if (gn->type == GEN_EMAIL && email == NULL) {
 
-                /* the email falls behind every spki the
-                 * certificate carries (the first pass collects the
-                 * uris, the email rides the fallback) */
+                /* the first email rides the fallback only - the walk
+                 * continues, the spki of a later entry still wins */
 
                 text = (const char *)ASN1_STRING_get0_data(gn->d.rfc822Name);
                 tlen = (size_t)ASN1_STRING_length(gn->d.rfc822Name);
 
-                if (tlen > 0 && tlen < cap && buf[0] == '\0') {
-                    memcpy(buf, text, tlen);
-                    buf[tlen] = '\0';
-                    rc = S3_OK;
+                if (tlen > 0 && tlen < cap) {
+                    email = text;
+                    email_len = tlen;
                 }
             }
+        }
+
+        /* the email fallback: every spki of the certificate had its
+         * say before the email lands (the sans live until here) */
+
+        if (rc != S3_OK && email != NULL && email_len < cap) {
+            memcpy(buf, email, email_len);
+            buf[email_len] = '\0';
+            rc = S3_OK;
         }
 
         GENERAL_NAMES_free(sans);

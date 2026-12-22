@@ -68,6 +68,7 @@ void
 s3_close_connection(s3_connection_t *c)
 {
     s3_fd_t fd;
+    int     ra, wa;
 
     if (c->fd == (s3_fd_t)-1) {
         s3_log_error(S3_LOG_ALERT, c->log, 0, "connection already closed");
@@ -93,6 +94,14 @@ s3_close_connection(s3_connection_t *c)
     c->read->closed = 1;
     c->write->closed = 1;
 
+    /* the interest flags land the saved copies first (P6S-48): the
+     * zeroing used to run before the del_event check and the method
+     * call never fired - the stale SOCKET stayed in the winsock fd
+     * set and the event index (the WSAENOTSOCK wave) */
+
+    ra = c->read->active;
+    wa = c->write->active;
+
     c->read->active = 0;
     c->write->active = 0;
 
@@ -112,14 +121,12 @@ s3_close_connection(s3_connection_t *c)
      * (the udp pseudo ones) keep the listener interest
      */
 
-    if (c->read->active) {
+    if (ra) {
         (void)s3_event_actions.del_event(c->read, S3_READ_EVENT, S3_CLOSE_EVENT);
-        c->read->active = 0;
     }
 
-    if (c->write->active) {
+    if (wa) {
         (void)s3_event_actions.del_event(c->write, S3_WRITE_EVENT, S3_CLOSE_EVENT);
-        c->write->active = 0;
     }
 
     c->fd = -1;
