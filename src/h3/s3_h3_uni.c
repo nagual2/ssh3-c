@@ -571,8 +571,31 @@ s3_h3_park_uni_send(s3_connection_t *c, u_char *p, size_t n)
 
     us = c->write->data;
 
-    if (us == NULL || n > sizeof(us->tail) - us->tail_len) {
+    if (us == NULL) {
         return S3_ERROR;
+    }
+
+    /* the tail overflow is the backpressure of a closed window, not
+     * a transport failure (P6S-46): the flush attempt rides first,
+     * the still-unfitting frame drops with the debug note - the peer
+     * that closed the window never reads it and the B21 contract
+     * keeps the session alive (the S3_ERROR of the first cut
+     * finalized the whole connection on SETTINGS+GOAWAY+ACK+INC in
+     * one pass) */
+
+    if (n > sizeof(us->tail) - us->tail_len) {
+
+        ssize_t m = s3_quic_stream_send(c, us->tail, us->tail_len);
+
+        if (m > 0) {
+            us->tail_len -= (size_t)m;
+            s3_memmove(us->tail, us->tail + m, us->tail_len);
+        }
+    }
+
+    if (n > sizeof(us->tail) - us->tail_len) {
+        s3_log_debug1(S3_LOG_DEBUG_EVENT, c->log, 0, "http3 uni tail overflow, frame drops:%uz", n);
+        return S3_OK;
     }
 
     s3_memcpy(us->tail + us->tail_len, p, n);

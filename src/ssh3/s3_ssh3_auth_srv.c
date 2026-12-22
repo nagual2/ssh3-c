@@ -780,6 +780,17 @@ s3_ssh3_auth_authorized_keys_next(const u_char **pos, const u_char *end, s3_str_
  * server), the mapping only names
  */
 
+/* the identity candidate scan (P6S-55): the embedded NUL of an
+ * ASN.1 string ("root\0x") truncates the C-string name to the front
+ * part - the candidates carrying one decline instead of mapping a
+ * half name */
+
+static int
+s3_ssh3_cert_text_clean(const char *data, size_t len)
+{
+    return memchr(data, 0, len) == NULL;
+}
+
 s3_int_t
 s3_ssh3_auth_cert_user(X509 *cert, char *buf, size_t cap)
 {
@@ -824,7 +835,7 @@ s3_ssh3_auth_cert_user(X509 *cert, char *buf, size_t cap)
                     text += 5;
                     tlen -= 5;
 
-                    if (tlen > 0 && tlen < cap) {
+                    if (tlen > 0 && tlen < cap && s3_ssh3_cert_text_clean(text, tlen)) {
                         memcpy(buf, text, tlen);
                         buf[tlen] = '\0';
                         rc = S3_OK;
@@ -839,7 +850,7 @@ s3_ssh3_auth_cert_user(X509 *cert, char *buf, size_t cap)
                 text = (const char *)ASN1_STRING_get0_data(gn->d.rfc822Name);
                 tlen = (size_t)ASN1_STRING_length(gn->d.rfc822Name);
 
-                if (tlen > 0 && tlen < cap) {
+                if (tlen > 0 && tlen < cap && s3_ssh3_cert_text_clean(text, tlen)) {
                     email = text;
                     email_len = tlen;
                 }
@@ -860,20 +871,26 @@ s3_ssh3_auth_cert_user(X509 *cert, char *buf, size_t cap)
 
     if (rc != S3_OK) {
 
-        /* the CN fallback: the last common name of the subject */
+        /* the CN fallback: the last common name of the subject (the
+         * index walk runs to the end of the entries) */
 
         {
             X509_NAME *name = X509_get_subject_name(cert);
-            int        ni = X509_NAME_get_index_by_NID(name, NID_commonName, -1);
+            int        ni = -1, last = -1;
 
-            if (ni >= 0) {
+            while ((ni = X509_NAME_get_index_by_NID(name, NID_commonName, ni)) >= 0) {
+                last = ni;
+            }
 
-                ASN1_STRING *cn_asn = X509_NAME_ENTRY_get_data(X509_NAME_get_entry(name, ni));
+            if (last >= 0) {
+
+                ASN1_STRING *cn_asn = X509_NAME_ENTRY_get_data(X509_NAME_get_entry(name, last));
+                const char  *cdata = (const char *)ASN1_STRING_get0_data(cn_asn);
 
                 size_t clen = (size_t)ASN1_STRING_length(cn_asn);
 
-                if (clen > 0 && clen < cap) {
-                    memcpy(buf, ASN1_STRING_get0_data(cn_asn), clen);
+                if (clen > 0 && clen < cap && s3_ssh3_cert_text_clean(cdata, clen)) {
+                    memcpy(buf, cdata, clen);
                     buf[clen] = '\0';
                     rc = S3_OK;
                 }

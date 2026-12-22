@@ -398,6 +398,16 @@ s3_h3_evict(s3_connection_t *c, size_t target)
     n = 0;
 
     while (dt->size > target) {
+
+        /* the bound against the accounting drift (P6S-47): a size
+         * that never reaches the target pinned the walk past the
+         * last element - the read of elts[n] behind the array and
+         * the free of it turned the drift into the double free */
+
+        if (n >= dt->nelts) {
+            break;
+        }
+
         field = dt->elts[n++];
         size = s3_h3_table_entry_size(&field->name, &field->value);
 
