@@ -1,3 +1,18 @@
+ssh3-c (0.5.31-1) unstable; urgency=medium
+
+  * New upstream release 0.5.31: the audit remediation of the passes
+    5-7 - the identity mapping rides the documented spki-first order
+    wherever the SAN entries sit, the CA loses the identity-bearing
+    SAN names of the CSR under the pinned CN, the field sections
+    carry the connection-wide budget (256 sections / 1 MiB), the
+    winsock close fires the method del (the stale SOCKET of the fd
+    set), the park drain keeps the stdout whole and the attach rides
+    the strict identity, the CA tool remembers its directory, the
+    client-cert "none" forces the certificates off, the debug dumps
+    keep the payloads out of the logs
+
+ -- ssh3-c maintainers <maintainers@example.com>  Mon, 22 Dec 2026 12:00:00 +0100
+
 ssh3-c (0.5.30-1) unstable; urgency=medium
 
   * New upstream release 0.5.30: the utmp session accounting rides
