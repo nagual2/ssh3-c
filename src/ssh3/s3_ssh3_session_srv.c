@@ -1437,13 +1437,6 @@ s3_ssh3_session_srv_watch(s3_ssh3_session_srv_t *s, s3_pool_t *watch_pool, s3_lo
 
         s->out_watch = s3_ssh3_session_watch_conn(s);
 
-        /* the recycled connection carries the closed flags of its
-         * previous unwatch - the fresh arm clears them, or the
-         * dispatch drops every wake-up of the re-armed watch */
-
-        s->out_watch->read->closed = 0;
-        s->out_watch->write->closed = 0;
-
         if (s->out_watch == NULL ||
             s3_event_actions.add_event(s->out_watch->read, S3_READ_EVENT, 0) != S3_OK) {
             /* the watch recycles, the session stays unwatched */
@@ -1451,6 +1444,14 @@ s3_ssh3_session_srv_watch(s3_ssh3_session_srv_t *s, s3_pool_t *watch_pool, s3_lo
             s3_ssh3_session_unwatch_fd(&s->out_watch, s->stdout_fd);
             return S3_ERROR;
         }
+
+        /* the recycled connection carries the closed flags of its
+         * previous unwatch - the fresh arm clears them after the
+         * watch is real (P6S-57: the dereference rode before the
+         * NULL check of the exhausted pool), or the dispatch drops
+         * every wake-up of the re-armed watch; the clear stays
+         * synchronous with the arm - no wake-up dispatches in
+         * between (the single thread owns the loop) */
     }
 
     if (s->stderr_fd != S3_SSH3_SESSION_INVALID_FD && s->err_watch == NULL) {
