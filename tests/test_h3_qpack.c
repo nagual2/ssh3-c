@@ -57,7 +57,7 @@ typedef struct {
 
 static s3_log_t s3_test_h3_log;
 
-static u_char s3_test_dec_sink[64];
+static u_char s3_test_dec_sink[8192];
 static size_t s3_test_dec_sink_len;
 
 static int s3_test_unblocked;
@@ -83,9 +83,21 @@ s3_test_send_chain(s3_connection_t *c, s3_chain_t *in, off_t limit)
     (void)limit;
 
     for (cl = in; cl != NULL; cl = cl->next) {
-        s3_memcpy(s3_test_dec_sink + s3_test_dec_sink_len, cl->buf->pos,
-                  (size_t)(cl->buf->last - cl->buf->pos));
-        s3_test_dec_sink_len += cl->buf->last - cl->buf->pos;
+
+        size_t add = (size_t)(cl->buf->last - cl->buf->pos);
+
+        /* the capacity guard (T-B26): the static sink rode 64 bytes
+         * under the arbitrary encoder output - the overflow of the
+         * test corrupted the heap instead of failing the run */
+
+        if (s3_test_dec_sink_len + add > sizeof(s3_test_dec_sink)) {
+            s3_test_failures++;
+            cl->buf->pos = cl->buf->last;
+            continue;
+        }
+
+        s3_memcpy(s3_test_dec_sink + s3_test_dec_sink_len, cl->buf->pos, add);
+        s3_test_dec_sink_len += add;
         cl->buf->pos = cl->buf->last;
     }
 

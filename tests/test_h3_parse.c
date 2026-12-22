@@ -3,11 +3,12 @@
  */
 
 /*
- * HTTP/3 parser state machine tests, P3 wave 1: the dynamic table
- * (s3_h3_table.c) is a stub returning S3_ERROR, so table-dependent
- * branches are exercised only up to the stub call; the mapped error
- * codes and the parser state left behind are asserted as documented
- * stub behavior. Full glue is on wave 2.
+ * HTTP/3 parser state machine tests, P3 wave 1 (the header of the
+ * first cut claimed the dynamic table stub - T-B22, the table is the
+ * real s3_h3_table.c since the F2 wave): the field-section walk, the
+ * literal forms, the huffman restarts and the mapped error codes of
+ * the oversize and the malformed inputs. The table-dependent
+ * branches exercise the real table
  */
 
 #include <s3_core.h>

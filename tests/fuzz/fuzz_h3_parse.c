@@ -80,8 +80,6 @@ s3_fuzz_h3_scene(void)
         return;
     }
 
-    s3_fuzz_h3_ready = 1;
-
     if (s3_event_ctx_init(&s3_fuzz_h3_ctx, &s3_fuzz_h3_parse_log) != S3_OK) {
         return;
     }
@@ -109,7 +107,6 @@ s3_fuzz_h3_scene(void)
     if (s3_fuzz_h3_conn == NULL) {
         return;
     }
-
     s3_fuzz_h3_conn->pool = s3_fuzz_h3_ctx.pool;
     s3_fuzz_h3_conn->read->handler = s3_fuzz_h3_dummy_read;
 
@@ -134,6 +131,13 @@ s3_fuzz_h3_scene(void)
     s3_fuzz_h3_peer->data = &s3_fuzz_h3_sess;
 
     s3_fuzz_h3_sess.known_streams[S3_H3_STREAM_SERVER_DECODER] = s3_fuzz_h3_peer;
+
+    /* the ready flag lands here - after the whole scene builds
+     * (T-B1): the early set left the harness silent on the first
+     * failed step, every input rode the dead scene and the CI saw
+     * the green */
+
+    s3_fuzz_h3_ready = 1;
 }
 
 int

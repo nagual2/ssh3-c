@@ -58,7 +58,7 @@ s3_test_agent_pubkey_file(void)
 
     (void)unlink(path);
 
-    return 0;
+    return s3_test_failures;
 }
 
 static int
@@ -79,7 +79,13 @@ s3_test_agent_req_sign(void)
     n = s3_ssh3_agent_cli_req_sign(req, sizeof(req), blob, blen, data, sizeof(data));
     S3_ASSERT(n == 4 + 1 + 4 + blen + 4 + sizeof(data) + 4);
     S3_ASSERT(req[4] == 13);
-    S3_ASSERT(memcmp(req + 5, "\000\000\000\013ssh-ed25519", 15) == 0);
+
+    /* the blob length rides req[5..8]: the stale pin of the first
+     * cut matched the 13-byte name against the length field (the
+     * T-A9 fix exposed it) */
+
+    S3_ASSERT(memcmp(req + 5, "\000\000\000/", 4) == 0);
+    S3_ASSERT(memcmp(req + 9, "\000\000\000\013ssh-ed25519", 15) == 0);
     flen = ((uint32_t)req[n - 4] << 24) | ((uint32_t)req[n - 3] << 16) |
            ((uint32_t)req[n - 2] << 8) | (uint32_t)req[n - 1];
     S3_ASSERT(flen == 0);
@@ -96,22 +102,21 @@ s3_test_agent_req_sign(void)
     S3_ASSERT(flen == 2);
 
     /* the capacity contract: the oversize refuse returns 0 before
-     * the first byte lands (the pass 5 review) */
+     * the first byte lands (the pass 5 review); the minimal good
+     * cap is 17 + blen + dlen (the ladder of the first cut expected
+     * 19 - the T-A9 fix exposed the stale boundary) */
 
     n = s3_ssh3_agent_cli_req_sign(req, 16, blob, blen, data, sizeof(data));
     S3_ASSERT(n == 0);
 
-    n = s3_ssh3_agent_cli_req_sign(req, 17 + blen, blob, blen, data, sizeof(data));
+    n = s3_ssh3_agent_cli_req_sign(req, 16 + blen, blob, blen, data, sizeof(data));
     S3_ASSERT(n == 0);
 
-    n = s3_ssh3_agent_cli_req_sign(req, 18 + blen, blob, blen, data, sizeof(data));
+    n = s3_ssh3_agent_cli_req_sign(req, 16 + blen + sizeof(data), blob, blen, data, sizeof(data));
     S3_ASSERT(n == 0);
 
-    n = s3_ssh3_agent_cli_req_sign(req, 18 + blen + sizeof(data), blob, blen, data, sizeof(data));
-    S3_ASSERT(n == 0);
-
-    n = s3_ssh3_agent_cli_req_sign(req, 19 + blen + sizeof(data), blob, blen, data, sizeof(data));
-    S3_ASSERT(n == 19 + blen + sizeof(data));
+    n = s3_ssh3_agent_cli_req_sign(req, 17 + blen + sizeof(data), blob, blen, data, sizeof(data));
+    S3_ASSERT(n == 17 + blen + sizeof(data));
 
     /* the identities request: five bytes */
 
@@ -119,7 +124,7 @@ s3_test_agent_req_sign(void)
     S3_ASSERT(n == 5);
     S3_ASSERT(req[4] == 11);
 
-    return 0;
+    return s3_test_failures;
 }
 
 static int
@@ -186,7 +191,7 @@ s3_test_agent_parse_identities(void)
     rc = s3_ssh3_agent_cli_parse_identities(reply, len - 10, blobs, &n, 8);
     S3_ASSERT(rc == S3_ERROR);
 
-    return 0;
+    return s3_test_failures;
 }
 
 static int
@@ -224,10 +229,15 @@ s3_test_agent_parse_sign(void)
     reply[len++] = 11;
     memcpy(reply + len, "ssh-ed25519", 11);
     len += 11;
+
+    /* the signature length: the 64 of the ed25519 blob (the 0,0,1,0
+     * of the first cut read be32 256 against a 64-byte blob - the
+     * parse refused and the T-A9 invisibility hid it) */
+
     reply[len++] = 0;
     reply[len++] = 0;
-    reply[len++] = 1;
     reply[len++] = 0;
+    reply[len++] = 64;
     memcpy(reply + len, want, 64);
     len += 64;
 
@@ -285,12 +295,15 @@ s3_test_agent_parse_sign(void)
     rc = s3_ssh3_agent_cli_parse_sign(reply, len, sig, sizeof(sig), &sig_len, alg, sizeof(alg));
     S3_ASSERT(rc == S3_DECLINED);
 
-    /* the truncated framing refuses */
+    /* the truncated framing refuses (the response code rides the
+     * shape again - the FAILURE leg patched it to 5) */
+
+    reply[4] = 14;
 
     rc = s3_ssh3_agent_cli_parse_sign(reply, len - 4, sig, sizeof(sig), &sig_len, alg, sizeof(alg));
     S3_ASSERT(rc == S3_ERROR);
 
-    return 0;
+    return s3_test_failures;
 }
 
 #if (S3_WIN32)
@@ -467,7 +480,7 @@ s3_test_agent_pipe_sign(void)
 
     S3_ASSERT(thread_rc == 0);
 
-    return 0;
+    return s3_test_failures;
 }
 
 #endif /* S3_WIN32 */
