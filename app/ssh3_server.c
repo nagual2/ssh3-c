@@ -3022,9 +3022,12 @@ s3_srv_h3_respond(s3_srv_preauth_t *pa, s3_connection_t *pc)
         }
 
         if (getenv("S3_PARK_DIAG") != NULL) {
-            fprintf(stderr, "PARK-DIAG token=%s user=%s attach=%p count=%u\n",
-                    pa->token_len ? (const char *)pa->token : "-",
-                    pa->user[0] != '\0' ? pa->user : "-", (void *)pa->attach,
+
+            /* the token value stays out of the log (P6A-10): the
+             * length and the identity carry the diag */
+
+            fprintf(stderr, "PARK-DIAG token_len=%zu user=%s attach=%p count=%u\n",
+                    pa->token_len, pa->user[0] != '\0' ? pa->user : "-", (void *)pa->attach,
                     s3_ssh3_session_park_count());
             fflush(stderr);
         }
@@ -3753,9 +3756,11 @@ s3_srv_session_teardown(s3_srv_h3_channel_t *ch)
      * the channel teardown below sees NULLs and only closes */
 
     if (getenv("S3_PARK_DIAG") != NULL) {
-        fprintf(stderr, "PARK-DIAG teardown pid=%d token=%s user=%s attach=%p\n", s->pid,
-                ch->sess_token[0] != '\0' ? ch->sess_token : "-", ch->sess_user,
-                (void *)ch->attach);
+
+        /* the token value stays out of the log (P6A-10) */
+
+        fprintf(stderr, "PARK-DIAG teardown pid=%d token_len=%zu user=%s attach=%p\n", s->pid,
+                strlen(ch->sess_token), ch->sess_user, (void *)ch->attach);
         fflush(stderr);
     }
 
@@ -3926,15 +3931,10 @@ s3_srv_session_flush(s3_srv_h3_channel_t *ch)
         ssize_t m = s3_quic_stream_send(ch->sc, ch->sess_out, ch->sess_out_len);
 
         if (getenv("S3_PARK_DIAG") != NULL) {
-            char   dump[97];
-            size_t di, dn = ch->sess_out_len < 32 ? ch->sess_out_len : 32;
 
-            for (di = 0; di < dn; di++) {
-                snprintf(dump + di * 3, 4, "%02x ", ch->sess_out[di]);
-            }
-            dump[dn * 3] = '\0';
+            /* the payload stays out of the diag (P6A-10) */
 
-            fprintf(stderr, "PARK-DIAG send m=%zd left=%zu head=%s\n", m, ch->sess_out_len, dump);
+            fprintf(stderr, "PARK-DIAG send m=%zd left=%zu\n", m, ch->sess_out_len);
             fflush(stderr);
         }
 
@@ -4380,16 +4380,11 @@ s3_srv_fwd_flush(s3_srv_h3_channel_t *ch)
 
         if (getenv("S3SFTPSRV") != NULL) {
 
-            size_t z;
+            /* the payload stays out of the diag (P6A-10): the frame
+             * length and the byte counters carry the diag */
 
-            fprintf(stderr, "sftpsrv send %ld:", (long)(ch->fwd_frame_total - ch->fwd_frame_sent));
-
-            for (z = ch->fwd_frame_sent; z < ch->fwd_frame_total && z < ch->fwd_frame_sent + 24;
-                 z++) {
-                fprintf(stderr, " %02x", ch->fwd_frame[z]);
-            }
-
-            fprintf(stderr, "\n");
+            fprintf(stderr, "sftpsrv send %ld\n",
+                    (long)(ch->fwd_frame_total - ch->fwd_frame_sent));
         }
 
         if (m == (ssize_t)S3_AGAIN) {
@@ -7249,15 +7244,9 @@ s3_srv_h3_channel_read(s3_event_t *ev)
 
                     if (getenv("S3SFTPSRV") != NULL) {
 
-                        size_t z;
+                        /* the payload stays out of the diag (P6A-10) */
 
-                        fprintf(stderr, "sftpsrv in %zu:", msg_data.len);
-
-                        for (z = 0; z < msg_data.len && z < 24; z++) {
-                            fprintf(stderr, " %02x", msg_data.data[z]);
-                        }
-
-                        fprintf(stderr, "\n");
+                        fprintf(stderr, "sftpsrv in %zu\n", msg_data.len);
                     }
 
                     if (s3_ssh3_sftp_srv_input(ch->sftp, msg_data.data, msg_data.len) != S3_OK) {

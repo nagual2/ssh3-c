@@ -3229,7 +3229,15 @@ s3_cli_session_token_init(void)
         const char *env = getenv("S3_SESSION_TOKEN");
 
         if (env != NULL && strlen(env) == 32) {
+
+            /* the override is the test and the scheduler shape
+             * (P6A-11): the deterministic token is the weaker
+             * secret, the operator learns it from the stderr */
+
             memcpy(s3_cli_session_token, env, 33);
+
+            s3_cli_note("ssh3: S3_SESSION_TOKEN rides the deterministic session token");
+
             return;
         }
     }
@@ -3765,15 +3773,19 @@ s3_cli_cfg_apply(const char *key, const char *val)
 
         s3_trust_policy_t v;
 
-        /* the config tolerance of the ssh2 canon: an unparsable
-         * value rides the default silently (the newer keyword of
-         * the older client) */
+        /* the security knob rides fail-closed (P6A-03): the
+         * unparsable value refuses the config the way the CLI form
+         * does - the silent default would quietly drop the anchors
+         * from the system store on a typo */
 
         if (s3_trust_policy_parse(val, &v) == 0) {
             s3_cli_trust_policy = v;
+            return S3_OK;
         }
 
-        return S3_OK;
+        s3_cli_note("ssh3: unparsable TrustStore value, refusing the config");
+
+        return S3_ERROR;
     }
 
     /* the unknown key ignores silently (the ssh2 tolerance of the
@@ -5841,16 +5853,11 @@ s3_cli_chan_read(s3_event_t *ev)
         ssize_t n = sc->recv(sc, buf, sizeof(buf));
 
         if (getenv("S3_PARK_DIAG") != NULL) {
-            char dump[97];
-            size_t di, dn = n > 0 ? ((size_t)n < 32 ? (size_t)n : 32) : 0;
 
-            for (di = 0; di < dn; di++) {
-                snprintf(dump + di * 3, 4, "%02x ", buf[di]);
-            }
+            /* the payload stays out of the diag (P6A-10): the session
+             * traffic rides the length alone */
 
-            dump[dn * 3] = '\0';
-
-            fprintf(stderr, "CHAN-DIAG recv n=%zd head=%s\n", n, dump);
+            fprintf(stderr, "CHAN-DIAG recv n=%zd\n", n);
             fflush(stderr);
         }
 

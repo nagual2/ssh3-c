@@ -388,11 +388,16 @@ s3_ssh3_session_park_find(const char *user, const char *token, time_t now)
         }
 
         if (getenv("S3_PARK_DIAG") != NULL) {
+
+            /* the token values stay out of the log (P6A-10): the
+             * identity and the lengths carry the attach diag */
+
             fprintf(stderr,
-                    "PARK-DIAG find rec-user=%s rec-token=%s vs user=%s token=%s"
-                    " reaped=%u code=%llu signal=%s\n",
-                    p->user, p->token, user != NULL ? user : "NULL", token, p->reaped,
-                    (unsigned long long)p->reap_code, p->reap_signal);
+                    "PARK-DIAG find rec-user=%s rec-token-len=%zu vs user=%s"
+                    " token-len=%zu reaped=%u code=%llu signal=%s\n",
+                    p->user, strlen(p->token), user != NULL ? user : "NULL",
+                    token != NULL ? strlen(token) : 0, p->reaped, (unsigned long long)p->reap_code,
+                    p->reap_signal);
             fflush(stderr);
         }
 
