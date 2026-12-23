@@ -1191,6 +1191,57 @@ s3_test_session_run_as_refusal(void)
 }
 
 /*
+ * the pam_begin gate (P8S-01): the absent session and the absent
+ * identity decline before any pam call, the registered session
+ * answers S3_OK - the pty leg opens the registration, the exec leg
+ * of the same channel re-rides it instead of reading as the policy
+ * denial (the pam session denied cancel of the audit chain); the
+ * legs never enter the pam module, the shape holds on the stub build
+ */
+
+static int
+s3_test_session_pam_begin_gate(void)
+{
+    s3_log_t              log;
+    s3_pool_t            *pool;
+    s3_ssh3_session_srv_t s;
+
+    pool = s3_test_make_pool(&log);
+    S3_ASSERT(pool != NULL);
+
+    S3_ASSERT(s3_ssh3_session_srv_init(&s, pool) == S3_OK);
+
+    /* the absent session object declines */
+
+    S3_ASSERT(s3_ssh3_session_srv_pam_begin(NULL) == S3_DECLINED);
+
+    /* no identity resolved yet: the registration declines before any
+     * pam call, the stub build answers the same */
+
+    S3_ASSERT(s3_ssh3_session_srv_pam_begin(&s) == S3_DECLINED);
+
+    /* the registered session is idempotent: the exec after the pty
+     * re-rides the registration of the channel */
+
+    (void)snprintf(s.utmp_user, sizeof(s.utmp_user), "s3user");
+    s.pam_session = &s; /* the non-NULL marker, never dereferenced here */
+
+    S3_ASSERT(s3_ssh3_session_srv_pam_begin(&s) == S3_OK);
+
+    /* the idempotent leg touched nothing: the handle and the error
+     * text stay as they were */
+
+    S3_ASSERT(s.pam_session == &s);
+    S3_ASSERT(s.pam_err[0] == '\0');
+
+    s.pam_session = NULL;
+
+    s3_destroy_pool(pool);
+
+    return s3_test_failures;
+}
+
+/*
  * the child that leaves no transport at all (the stdout and the
  * stderr closed, the process alive): both watches disarm on the eof,
  * the readiness can wake nothing any more and the verdict watchdog
@@ -1256,6 +1307,7 @@ s3_test_ssh3_session_srv(void)
     (void)s3_test_session_pty_master_above_stdio();
     (void)s3_test_session_pty_exec_signal();
     (void)s3_test_session_run_as_refusal();
+    (void)s3_test_session_pam_begin_gate();
     (void)s3_test_session_pump_events();
     (void)s3_test_session_pump_stderr();
     (void)s3_test_session_pump_pty();

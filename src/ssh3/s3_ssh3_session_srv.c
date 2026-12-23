@@ -1769,8 +1769,20 @@ s3_ssh3_session_srv_pam_begin(s3_ssh3_session_srv_t *s)
     char     tty[64];
     size_t   i;
 
-    if (s == NULL || s->utmp_user[0] == '\0' || s->pam_session != NULL) {
+    if (s == NULL || s->utmp_user[0] == '\0') {
         return S3_DECLINED;
+    }
+
+    /*
+     * the registration is idempotent across the requests of one
+     * channel: the pty leg opens the pam session, the exec leg (and
+     * the repeated pty) re-rides it - the callers read any non-OK as
+     * the policy denial and cancel the channel, so the already
+     * registered session answers S3_OK, not the refusal (P8S-01)
+     */
+
+    if (s->pam_session != NULL) {
+        return S3_OK;
     }
 
     /*
