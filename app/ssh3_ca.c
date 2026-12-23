@@ -15,6 +15,7 @@
 #include <s3_palloc.h>
 #include <s3_ssh3_ca.h>
 
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -111,9 +112,8 @@ s3_ca_dir(char *buf, size_t len)
 
     {
         size_t hn = strlen(home);
-        size_t tail = hn + (sizeof("\\.ssh3\\ca") > sizeof("/.ssh3/ca")
-                                ? sizeof("\\.ssh3\\ca")
-                                : sizeof("/.ssh3/ca"));
+        size_t tail = hn + (sizeof("\\.ssh3\\ca") > sizeof("/.ssh3/ca") ? sizeof("\\.ssh3\\ca")
+                                                                        : sizeof("/.ssh3/ca"));
 
         if (tail > len) {
             return -1;
@@ -133,12 +133,24 @@ s3_ca_dir(char *buf, size_t len)
         if (fgets(line, sizeof(line), f) != NULL) {
 
             size_t n = strlen(line);
+            int    whole = strchr(line, '\n') != NULL;
 
             while (n > 0 && (line[n - 1] == '\n' || line[n - 1] == '\r')) {
                 line[--n] = '\0';
             }
 
-            if (n > 0) {
+            /* the unterminated line is the corrupt marker (P8A-02):
+             * the silent tail used to open a foreign root from a
+             * truncated path - the corrupt marker falls to the home
+             * default with the operator line */
+
+            if (!whole && !feof(f)) {
+                fprintf(stderr,
+                        "ssh3-ca: the marker %s is corrupt (the line is "
+                        "unterminated), the home default rides\n",
+                        marker);
+            } else if (n > 0) {
+
                 (void)snprintf(buf, len, "%s", line);
                 (void)fclose(f);
                 return 0;
@@ -181,6 +193,7 @@ main(int argc, char **argv)
 
     if (strcmp(argv[1], "init") == 0) {
 
+        char        real[512];
         const char *target = argc >= 3 ? argv[2] : dir;
 
         if (s3_ssh3_ca_init(target, NULL) != S3_OK) {
@@ -191,6 +204,18 @@ main(int argc, char **argv)
             return 1;
         }
 
+        /* the marker rides the canonical absolute path (P8A-02): the
+         * raw argv used to resolve from the cwd of the following
+         * command - the relative init made a root no later command
+         * saw */
+
+        if (realpath(target, real) == NULL) {
+            fprintf(stderr, "ssh3-ca: the canonical path of %s is unresolved\n", target);
+            return 1;
+        }
+
+        target = real;
+
         printf("the CA state of %s rides: ca.key + ca.pem + index\n", target);
 
         /* the explicit directory rides the marker (P6A-02): the
@@ -198,7 +223,7 @@ main(int argc, char **argv)
          * init signed with the stale home root silently */
 
         if (strcmp(target, dir) != 0 && s3_ca_home(home, sizeof(home)) == 0) {
-            char marker[640];
+            char  marker[640];
             FILE *f;
 
 #if (S3_WIN32)
@@ -213,8 +238,15 @@ main(int argc, char **argv)
                 (void)fprintf(f, "%s\n", target);
                 (void)fclose(f);
 
-                printf("the following commands ride %s (the marker rides the same file)\n",
-                       target);
+                printf("the following commands ride %s (the marker rides the same file)\n", target);
+            } else {
+
+                /* the operator learns the marker died (P8A-03): the
+                 * silent skip used to leave the next command on the
+                 * stale home root */
+
+                fprintf(stderr, "ssh3-ca: the marker %s is not written (%s)\n", marker,
+                        strerror(errno));
             }
         }
 

@@ -211,7 +211,7 @@ static unsigned s3_srv_utmp = 1;
  */
 
 static const char *s3_srv_client_cert_ca;
-static unsigned    s3_srv_client_cert_none; /* the explicit --client-cert none (P6A-01) */
+static unsigned    s3_srv_client_cert_none;    /* the explicit --client-cert none (P6A-01) */
 static int         s3_srv_client_cert_require; /* -1 none-default, 0 none, 1 optional, 2 require */
 
 /*
@@ -630,6 +630,33 @@ s3_srv_log_init(void)
  * stdout verbatim (the machine-readable protocol of the interop
  * runner), otherwise the same text rides the s3_log one-liner
  */
+/*
+ * the log-safe name (P8A-04): the client-controlled names ride the
+ * printable filter - the LF and the control bytes used to forge the
+ * log lines through the %s paste of the raw name
+ */
+
+static const char *
+s3_srv_log_name(char *out, size_t cap, const char *name)
+{
+    size_t i = 0;
+
+    if (name == NULL) {
+        out[0] = '\0';
+        return out;
+    }
+
+    while (name[i] != '\0' && i + 1 < cap) {
+
+        out[i] = (name[i] >= 0x20 && name[i] <= 0x7e) ? name[i] : '?';
+        i++;
+    }
+
+    out[i] = '\0';
+
+    return out;
+}
+
 static void
 s3_srv_report(const char *fmt, ...)
 {
@@ -2349,7 +2376,11 @@ s3_srv_h3_basic_verdict(s3_srv_preauth_t *pa)
                                               sizeof(perr));
 
                 if (rc != S3_OK) {
-                    fprintf(stderr, "ssh3-server: basic auth: pam denied user=%s%s%s\n", uname,
+
+                    char uname_safe[128];
+
+                    fprintf(stderr, "ssh3-server: basic auth: pam denied user=%s%s%s\n",
+                            s3_srv_log_name(uname_safe, sizeof(uname_safe), uname),
                             perr[0] != '\0' ? ": " : "", perr);
                 }
 
@@ -3027,9 +3058,12 @@ s3_srv_h3_respond(s3_srv_preauth_t *pa, s3_connection_t *pc)
             /* the token value stays out of the log (P6A-10): the
              * length and the identity carry the diag */
 
-            fprintf(stderr, "PARK-DIAG token_len=%zu user=%s attach=%p count=%u\n",
-                    pa->token_len, pa->user[0] != '\0' ? pa->user : "-", (void *)pa->attach,
-                    s3_ssh3_session_park_count());
+            char park_user[128];
+
+            fprintf(stderr, "PARK-DIAG token_len=%zu user=%s attach=%p count=%u\n", pa->token_len,
+                    pa->user[0] != '\0' ? s3_srv_log_name(park_user, sizeof(park_user), pa->user)
+                                        : "-",
+                    (void *)pa->attach, s3_ssh3_session_park_count());
             fflush(stderr);
         }
 
@@ -3760,8 +3794,11 @@ s3_srv_session_teardown(s3_srv_h3_channel_t *ch)
 
         /* the token value stays out of the log (P6A-10) */
 
+        char park_user[128];
+
         fprintf(stderr, "PARK-DIAG teardown pid=%d token_len=%zu user=%s attach=%p\n", s->pid,
-                strlen(ch->sess_token), ch->sess_user, (void *)ch->attach);
+                strlen(ch->sess_token),
+                s3_srv_log_name(park_user, sizeof(park_user), ch->sess_user), (void *)ch->attach);
         fflush(stderr);
     }
 
@@ -4384,8 +4421,7 @@ s3_srv_fwd_flush(s3_srv_h3_channel_t *ch)
             /* the payload stays out of the diag (P6A-10): the frame
              * length and the byte counters carry the diag */
 
-            fprintf(stderr, "sftpsrv send %ld\n",
-                    (long)(ch->fwd_frame_total - ch->fwd_frame_sent));
+            fprintf(stderr, "sftpsrv send %ld\n", (long)(ch->fwd_frame_total - ch->fwd_frame_sent));
         }
 
         if (m == (ssize_t)S3_AGAIN) {
@@ -4688,7 +4724,11 @@ s3_srv_sftp_start(s3_srv_h3_channel_t *ch)
     /* the S2-02 budget: the refusal cancels the channel below */
 
     if (!s3_srv_sftp_budget_take(ch->sess_user)) {
-        s3_srv_report("SFTP-SRV-CAP-DENIED user=%s\n", ch->sess_user);
+
+        char cap_user[128];
+
+        s3_srv_report("SFTP-SRV-CAP-DENIED user=%s\n",
+                      s3_srv_log_name(cap_user, sizeof(cap_user), ch->sess_user));
         return S3_ERROR;
     }
 
@@ -6178,8 +6218,12 @@ s3_srv_reverse_request(s3_srv_h3_channel_t *ch, const s3_str_t *payload)
         }
 
         if (!s3_srv_reverse_budget_take(ch->sess_user)) {
-            s3_srv_report("REVERSE-CAP-DENIED kind=%s user=%s bind=%s:%u limit=%u\n", kind, ruser,
-                          bind_host, (unsigned)req.bind_port, (unsigned)s3_srv_reverse_cap);
+
+            char rev_user[128];
+
+            s3_srv_report("REVERSE-CAP-DENIED kind=%s user=%s bind=%s:%u limit=%u\n", kind,
+                          s3_srv_log_name(rev_user, sizeof(rev_user), ruser), bind_host,
+                          (unsigned)req.bind_port, (unsigned)s3_srv_reverse_cap);
 
             snprintf(reason, sizeof(reason), "too many reverse forwards for user %s (limit %d)",
                      ruser, s3_srv_reverse_cap);
@@ -6833,9 +6877,14 @@ s3_srv_h3_channel_confirm(s3_srv_h3_channel_t *ch)
     /* the user rides last: the e2e greps assert the id and the type
      * prefix of the line (the shape of the pre-fix-wave markers) */
 
-    s3_srv_report("INTEROP-CHANNEL-ACCEPT id=%llu type=%.*s user=%s\n", (unsigned long long)qs->id,
-                  (int)hdr.type.len, (const char *)hdr.type.data,
-                  (ch->sess_user[0] != '\0') ? ch->sess_user : "-");
+    {
+        char acc_user[128];
+
+        s3_srv_report("INTEROP-CHANNEL-ACCEPT id=%llu type=%.*s user=%s\n",
+                      (unsigned long long)qs->id, (int)hdr.type.len, (const char *)hdr.type.data,
+                      s3_srv_log_name(acc_user, sizeof(acc_user),
+                                      (ch->sess_user[0] != '\0') ? ch->sess_user : "-"));
+    }
 
     /* the header bytes are consumed, the type view dies here */
     ch->len = (size_t)(end - pos);
@@ -8746,6 +8795,11 @@ main(int argc, char **argv)
                  * optional, require — the require without the ca
                  * file refuses at the wiring */
 
+                /* the later form wins whole (P8A-01): the none flag
+                 * used to survive the following --client-cert and
+                 * the require degraded to the off silently */
+
+                s3_srv_client_cert_none = 0;
                 s3_srv_client_cert_require = 0;
 
                 if (strcmp(argv[n + 1], "none") == 0) {
