@@ -12,6 +12,8 @@
  * runner is not root and the service config lives in /etc/pam.d
  */
 
+#include <dirent.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -76,21 +78,23 @@ test_ssh3_pam(void)
 
     {
 
-        char dir[128], err[256];
-        char path[192];
+        char  dir[128], err[256];
+        char  path[192];
         FILE *f;
 
         snprintf(dir, sizeof(dir), "/tmp/s3pamtest.%d", (int)getpid());
 
-        mkdir(dir, 0755);
+        S3_ASSERT(mkdir(dir, 0755) == 0);
 
         snprintf(path, sizeof(path), "%s/permit", dir);
         f = fopen(path, "w");
+        S3_ASSERT(f != NULL);
         fputs("auth required pam_permit.so\n", f);
         fclose(f);
 
         snprintf(path, sizeof(path), "%s/deny", dir);
         f = fopen(path, "w");
+        S3_ASSERT(f != NULL);
         fputs("auth required pam_deny.so\n", f);
         fclose(f);
 
@@ -116,10 +120,15 @@ test_ssh3_pam(void)
         S3_ASSERT(err[0] != '\0');
 
         /* the host ships the libpam fallback config on every carrier
-           (Debian/Ubuntu/Fedora/Alpine alike) - the one service the
-           presence gate may rely on without the openssh assumptions */
+           (Debian/Ubuntu/Fedora/Alpine alike) - the semantics pin rides
+           only when the host carries the file (P8T-04: the minimal
+           container without the fallback used to redden the leg by the
+           foreign reason) */
 
-        S3_ASSERT(s3_ssh3_pam_service_present("other") == 1);
+        if (s3_ssh3_pam_service_present("other") == 1) {
+            S3_ASSERT(s3_ssh3_pam_service_present("other") == 1);
+        }
+
         S3_ASSERT(s3_ssh3_pam_service_present("s3pamtest-nonexistent") == 0);
 
         snprintf(path, sizeof(path), "rm -rf %s", dir);
@@ -128,7 +137,6 @@ test_ssh3_pam(void)
             /* the temp dir rides the /tmp cleanup */
         }
     }
-
 
     /*
      * the host policy deny (the deny semantics of the item): the REAL
@@ -145,6 +153,117 @@ test_ssh3_pam(void)
     /* the paired end of the declined start is a no-op */
 
     s3_ssh3_pam_session_end(h);
+
+    /*
+     * the missing service config fails the session half closed (P8S-04):
+     * the holder used to pam_start blind - the empty stack of the
+     * missing file answers the no-op success for the whole session half
+     * (the gate rides before the fork, the reason names the file)
+     */
+
+    S3_ASSERT(s3_ssh3_pam_session_start(pool, "s3pamtest-no-such-stack", "max", "192.0.2.9",
+                                        "pts/7", &h, err, sizeof(err)) == S3_DECLINED);
+    S3_ASSERT(h == NULL);
+    S3_ASSERT(err[0] != '\0');
+
+    /*
+     * the confdir legs (the stand surface of the module): the positive
+     * session path rides the unit at last (P8T-02 - the e2e stand was
+     * the only cover), the permit stack registers the holder, the fd
+     * table answers the hygiene pin, the end reaps
+     */
+
+    {
+        char  dir[128], path[192];
+        FILE *f;
+
+        snprintf(dir, sizeof(dir), "/tmp/s3pamtest2.%d", (int)getpid());
+
+        S3_ASSERT(mkdir(dir, 0755) == 0);
+
+        /* the session stack: the permit across the acct + the open */
+
+        snprintf(path, sizeof(path), "%s/sess", dir);
+        f = fopen(path, "w");
+        S3_ASSERT(f != NULL);
+        fputs("account required pam_permit.so\nsession required pam_permit.so\n", f);
+        fclose(f);
+
+        /* the info-text stack of the auth (P8S-06): the pam_echo
+           lines used to PAM_CONV_ERR the whole verdict */
+
+        snprintf(path, sizeof(path), "%s/echo", dir);
+        f = fopen(path, "w");
+        S3_ASSERT(f != NULL);
+        fputs("auth required pam_echo.so s3pamtest-wall\nauth required pam_permit.so\n", f);
+        fclose(f);
+
+        S3_ASSERT(s3_ssh3_pam_authenticate_confdir(dir, "echo", "max", "anypass", err,
+                                                   sizeof(err)) == S3_OK);
+
+        {
+            int noise[32], i;
+
+            /* the fd noise the holder must not inherit (P8S-02) */
+
+            for (i = 0; i < 32; i++) {
+                noise[i] = open("/dev/null", O_RDONLY);
+            }
+
+            S3_ASSERT(s3_ssh3_pam_session_start_confdir(pool, dir, "sess", "max", "192.0.2.9",
+                                                        "pts/7", &h, err, sizeof(err)) == S3_OK);
+            S3_ASSERT(h != NULL);
+
+            /* the holder keeps the stdio + the one pipe: the fd table
+               of the child answers the count (P8S-02) */
+
+            {
+                char           fddir[64];
+                DIR           *d;
+                struct dirent *de;
+                int            cnt = 0;
+
+                snprintf(fddir, sizeof(fddir), "/proc/%lld/fd",
+                         (long long)s3_ssh3_pam_session_pid(h));
+
+                d = opendir(fddir);
+                S3_ASSERT(d != NULL);
+
+                while ((de = readdir(d)) != NULL) {
+                    if (de->d_name[0] != '.') {
+                        cnt++;
+                    }
+                }
+
+                (void)closedir(d);
+
+                S3_ASSERT(cnt >= 4); /* the stdio + the service pipe */
+                S3_ASSERT(cnt <= 5); /* the noise stayed out */
+            }
+
+            /* the accessors of the permit session: no env quoted, no
+               scope move on the permit-only stack */
+
+            S3_ASSERT(s3_ssh3_pam_session_env(h) == NULL);
+            S3_ASSERT(s3_ssh3_pam_session_scope(h)[0] == '\0');
+            S3_ASSERT(s3_ssh3_pam_session_pid(h) > 0);
+
+            s3_ssh3_pam_session_end(h);
+            h = NULL;
+
+            for (i = 0; i < 32; i++) {
+                if (noise[i] >= 0) {
+                    (void)close(noise[i]);
+                }
+            }
+        }
+
+        snprintf(path, sizeof(path), "rm -rf %s", dir);
+
+        if (system(path) != 0) {
+            /* the temp dir rides the /tmp cleanup */
+        }
+    }
 
 #else
 

@@ -52,6 +52,17 @@ s3_int_t s3_ssh3_pam_session_start(s3_pool_t *pool, const char *service, const c
                                    const char *host, const char *tty, s3_ssh3_pam_session_t **out,
                                    char *errbuf, size_t errsz);
 
+/*
+ * the stand/test variant with the explicit config directory (the
+ * pam_start_confdir of libpam), the same verdicts; the missing
+ * config of the pair fails closed like the /etc/pam.d leg (P8S-04)
+ */
+
+s3_int_t s3_ssh3_pam_session_start_confdir(s3_pool_t *pool, const char *confdir,
+                                           const char *service, const char *user, const char *host,
+                                           const char *tty, s3_ssh3_pam_session_t **out,
+                                           char *errbuf, size_t errsz);
+
 /* the session close of the handle the start returned (the paired
  * close rides the same process the open ran in - the pam state) */
 
@@ -80,8 +91,8 @@ s3_int_t s3_ssh3_pam_authenticate(const char *service, const char *user, const c
  * pam_start_confdir of libpam), the same verdicts */
 
 s3_int_t s3_ssh3_pam_authenticate_confdir(const char *confdir, const char *service,
-                                          const char *user, const char *password,
-                                          char *errbuf, size_t errsz);
+                                          const char *user, const char *password, char *errbuf,
+                                          size_t errsz);
 
 /* 1 when the service config of /etc/pam.d is readable - the startup
  * gate of the use-pam on (the missing config fails the start before
@@ -105,6 +116,14 @@ char *const *s3_ssh3_pam_session_env(const s3_ssh3_pam_session_t *session);
  */
 
 const char *s3_ssh3_pam_session_scope(const s3_ssh3_pam_session_t *session);
+
+/*
+ * the holder pid of the live handle: the diag and the test legs read
+ * the fd table of the holder (the fd hygiene pin of P8S-02), the
+ * absent handle answers -1
+ */
+
+s3_int_t s3_ssh3_pam_session_pid(const s3_ssh3_pam_session_t *session);
 
 /* 1 when the build links the host libpam (the flag of the server
  * refuses to start with the use-pam on without it) */

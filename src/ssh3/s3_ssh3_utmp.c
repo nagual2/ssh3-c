@@ -28,6 +28,7 @@
 #if defined(__GLIBC__)
 
 #include <errno.h>
+#include <fcntl.h>
 #include <signal.h>
 #include <stdio.h>
 #include <string.h>
@@ -264,6 +265,24 @@ s3_ssh3_utmp_login(const char *user, const char *tty_name, int pid, const char *
     }
 
     endutxent();
+
+    /*
+     * the wtmp verdict (P8S-11): updwtmpx answers void - the open
+     * probe classifies the permission wall for the one-time warn and
+     * never for the policy (the utmp slot above carries the verdict,
+     * the login stays S3_OK; the probe gates no decision, so the
+     * P7S-03 probe concern stays out)
+     */
+
+    {
+        int wfd = open(wt, O_WRONLY | O_APPEND);
+
+        if (wfd < 0) {
+            (void)s3_utmp_write_fail(errno);
+        } else {
+            (void)close(wfd);
+        }
+    }
 
     updwtmpx(wt, &u);
 

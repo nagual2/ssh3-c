@@ -30,14 +30,18 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <security/pam_appl.h>
 #include <security/_pam_types.h>
 
-#define S3_SSH3_PAM_END_GRACE_MS 2000
-#define S3_SSH3_PAM_VERDICT_MS   10000
+#define S3_SSH3_PAM_END_GRACE_MS     2000
+#define S3_SSH3_PAM_VERDICT_MS       10000
+#define S3_SSH3_PAM_VERDICT_TOTAL_MS 12000
+#define S3_SSH3_PAM_AUTH_TOTAL_MS    15000
 
 /* the cgroup path cap of the scope (the session-N.scope depth) */
 
@@ -84,10 +88,13 @@ s3_ssh3_pam_available(void)
 }
 
 /*
- * the conversation of the authenticate: the single
- * PAM_PROMPT_ECHO_OFF prompt takes the password (the sshd shape of
- * the password auth), any other prompt is the misconfigured stack -
- * refuse instead of echoing secrets
+ * the conversation of the authenticate: the PAM_PROMPT_ECHO_OFF
+ * prompt takes the password (the sshd shape of the password auth),
+ * the info and the error texts (the faillock walls, the pam_echo of
+ * the stacks) ride as the NULL responses - the strict single-message
+ * gate used to PAM_CONV_ERR the whole stack on the first text line
+ * (P8S-06); the echo prompts and the binary prompts are the
+ * misconfigured stack - refuse instead of echoing secrets
  */
 
 static int
@@ -96,23 +103,41 @@ s3_ssh3_pam_auth_conv(int msgc, const struct pam_message **msg, struct pam_respo
 {
     const char          *password = appdata;
     struct pam_response *r;
+    int                  i;
 
-    if (msgc != 1 || msg == NULL || msg[0] == NULL ||
-        msg[0]->msg_style != PAM_PROMPT_ECHO_OFF || password == NULL) {
+    if (msgc <= 0 || msg == NULL || resp == NULL || password == NULL) {
         return PAM_CONV_ERR;
     }
 
-    r = calloc(1, sizeof(struct pam_response));
+    r = calloc((size_t)msgc, sizeof(struct pam_response));
 
     if (r == NULL) {
         return PAM_BUF_ERR;
     }
 
-    r->resp = strdup(password);
+    for (i = 0; i < msgc; i++) {
 
-    if (r->resp == NULL) {
-        free(r);
-        return PAM_BUF_ERR;
+        if (msg[i] == NULL) {
+            free(r);
+            return PAM_CONV_ERR;
+        }
+
+        if (msg[i]->msg_style == PAM_PROMPT_ECHO_OFF) {
+
+            r[i].resp = strdup(password);
+
+            if (r[i].resp == NULL) {
+                free(r);
+                return PAM_BUF_ERR;
+            }
+
+        } else if (msg[i]->msg_style == PAM_TEXT_INFO || msg[i]->msg_style == PAM_ERROR_MSG) {
+            r[i].resp = NULL;
+
+        } else {
+            free(r);
+            return PAM_CONV_ERR;
+        }
     }
 
     *resp = r;
@@ -124,11 +149,137 @@ s3_int_t
 s3_ssh3_pam_service_present(const char *service)
 {
     char path[256];
+    int  n;
 
-    snprintf(path, sizeof(path), "/etc/pam.d/%s",
-             service != NULL ? service : S3_SSH3_PAM_DEFAULT_SERVICE);
+    n = snprintf(path, sizeof(path), "/etc/pam.d/%s",
+                 service != NULL ? service : S3_SSH3_PAM_DEFAULT_SERVICE);
+
+    /* the silent truncation used to probe a path nobody read
+     * (P8S-07) - the too-long service is the absent config */
+
+    if (n < 0 || (size_t)n >= sizeof(path)) {
+        return 0;
+    }
 
     return access(path, R_OK) == 0 ? 1 : 0;
+}
+
+/*
+ * the bounded verdict wait of the auth child: the deadline covers
+ * the read and the reap - the wedged backend (the networked acct of
+ * the sssd leg) costs the call, never the daemon (P8S-03: the
+ * blocking pam_authenticate used to ride the event loop whole).  the
+ * frame is the verdict byte + the NUL-terminated text tail
+ */
+
+static s3_int_t
+s3_ssh3_pam_auth_wait(pid_t pid, int vfd, char *errbuf, size_t errsz)
+{
+    char            buf[300];
+    struct timespec t0;
+    size_t          len = 0;
+    int             reaped = 0;
+
+    (void)clock_gettime(CLOCK_MONOTONIC, &t0);
+    (void)fcntl(vfd, F_SETFL, O_NONBLOCK);
+
+    while (len < sizeof(buf)) {
+
+        struct pollfd   pf = {.fd = vfd, .events = POLLIN, .revents = 0};
+        struct timespec t1;
+        long long       remain;
+        ssize_t         k;
+
+        (void)clock_gettime(CLOCK_MONOTONIC, &t1);
+
+        remain = (long long)S3_SSH3_PAM_AUTH_TOTAL_MS -
+                 ((long long)(t1.tv_sec - t0.tv_sec) * 1000 + (t1.tv_nsec - t0.tv_nsec) / 1000000);
+
+        if (remain <= 0) {
+            break;
+        }
+
+        if (poll(&pf, 1,
+                 (int)(remain < (long long)S3_SSH3_PAM_VERDICT_MS ? remain
+                                                                  : S3_SSH3_PAM_VERDICT_MS)) <= 0 ||
+            !(pf.revents & POLLIN)) {
+            /* the deadline or the close: the partial frame rides below */
+
+            break;
+        }
+
+        k = read(vfd, buf + len, sizeof(buf) - len);
+
+        if (k <= 0) {
+            /* the EOF: the child is done (or died right after) */
+
+            break;
+        }
+
+        len += (size_t)k;
+
+        if (memchr(buf, '\0', len) != NULL) {
+            /* the whole frame: the verdict byte + the text */
+
+            break;
+        }
+    }
+
+    /* the reap rides the rest of the deadline: the graceful child
+     * exits fast, the wedge takes the kill - the zombie never
+     * survives the call */
+
+    for (;;) {
+
+        struct timespec t1;
+        long long       elapsed;
+        int             status;
+
+        if (waitpid(pid, &status, WNOHANG) != 0) {
+            reaped = 1;
+            break;
+        }
+
+        (void)clock_gettime(CLOCK_MONOTONIC, &t1);
+
+        elapsed = (long long)(t1.tv_sec - t0.tv_sec) * 1000 + (t1.tv_nsec - t0.tv_nsec) / 1000000;
+
+        if (elapsed >= (long long)S3_SSH3_PAM_AUTH_TOTAL_MS) {
+            (void)kill(pid, SIGKILL);
+            (void)waitpid(pid, &status, 0);
+            break;
+        }
+
+        (void)usleep(50 * 1000);
+    }
+
+    (void)close(vfd);
+
+    if (!reaped) {
+
+        if (errbuf != NULL && errsz > 0) {
+            snprintf(errbuf, errsz, "pam authenticate timed out");
+        }
+
+        return S3_DECLINED;
+    }
+
+    if (len == 0 || (buf[0] != '0' && buf[0] != '1')) {
+
+        if (errbuf != NULL && errsz > 0) {
+            snprintf(errbuf, errsz,
+                     len == 0 ? "the pam auth child died before the verdict"
+                              : "the pam auth verdict is malformed");
+        }
+
+        return S3_ERROR;
+    }
+
+    if (buf[0] == '1' && errbuf != NULL && errsz > 0 && len > 1) {
+        snprintf(errbuf, errsz, "%.*s", (int)strnlen(buf + 1, len - 1), buf + 1);
+    }
+
+    return buf[0] == '0' ? S3_OK : S3_DECLINED;
 }
 
 /*
@@ -136,17 +287,18 @@ s3_ssh3_pam_service_present(const char *service)
  * stands, NULL rides /etc/pam.d): the empty stack of a missing config
  * answers no-op success for anything - the service presence gates
  * before the call, the verdict fails closed when the config vanished
- * under the running daemon
+ * under the running daemon.  the pam calls ride the forked child with
+ * the bounded wait (P8S-03): the blocking backends and the password
+ * copies die with the child, the daemon loop never stalls past the
+ * deadline
  */
 
 static s3_int_t
 s3_ssh3_pam_auth_run(const char *confdir, const char *service, const char *user,
                      const char *password, char *errbuf, size_t errsz)
 {
-    struct pam_conv conv = {.conv = s3_ssh3_pam_auth_conv, .appdata_ptr = (void *)password};
-    pam_handle_t   *pamh = NULL;
-    char            err[256];
-    int             rc, n;
+    int   v[2];
+    pid_t pid;
 
     if (service == NULL || *service == '\0' || user == NULL || *user == '\0' || password == NULL) {
         return S3_DECLINED;
@@ -158,8 +310,22 @@ s3_ssh3_pam_auth_run(const char *confdir, const char *service, const char *user,
     if (confdir != NULL) {
 
         char path[512];
+        int  pn;
 
-        snprintf(path, sizeof(path), "%s/%s", confdir, service);
+        pn = snprintf(path, sizeof(path), "%s/%s", confdir, service);
+
+        /* the silent truncation used to gate a path nobody read
+         * (P8S-07) - the too-long pair is the absent config */
+
+        if (pn < 0 || (size_t)pn >= sizeof(path)) {
+
+            if (errbuf != NULL && errsz > 0) {
+                snprintf(errbuf, errsz, "the pam service config %s/%s is too long", confdir,
+                         service);
+            }
+
+            return S3_DECLINED;
+        }
 
         if (access(path, R_OK) != 0) {
 
@@ -170,56 +336,110 @@ s3_ssh3_pam_auth_run(const char *confdir, const char *service, const char *user,
             return S3_DECLINED;
         }
 
-        rc = pam_start_confdir(service, user, &conv, confdir, &pamh);
-
     } else {
 
         if (s3_ssh3_pam_service_present(service) != 1) {
 
             if (errbuf != NULL && errsz > 0) {
-                snprintf(errbuf, errsz, "the pam service config /etc/pam.d/%s is missing",
-                         service);
+                snprintf(errbuf, errsz, "the pam service config /etc/pam.d/%s is missing", service);
             }
 
             return S3_DECLINED;
         }
-
-        rc = pam_start(service, user, &conv, &pamh);
     }
 
-    if (rc != PAM_SUCCESS) {
-        n = snprintf(err, sizeof(err), "pam_start: %s", pam_strerror(NULL, rc));
-
-        if (errbuf != NULL && errsz > 0) {
-            snprintf(errbuf, errsz, "%.*s", (int)n, err);
-        }
-
+    if (pipe(v) != 0) {
         return S3_ERROR;
     }
 
-    rc = pam_authenticate(pamh, 0);
+    pid = fork();
 
-    if (rc != PAM_SUCCESS) {
-
-        n = snprintf(err, sizeof(err), "%s", pam_strerror(pamh, rc));
-
-        if (errbuf != NULL && errsz > 0) {
-            snprintf(errbuf, errsz, "%.*s", (int)n, err);
-        }
-
-        pam_end(pamh, rc);
-
-        return S3_DECLINED;
+    if (pid < 0) {
+        (void)close(v[0]);
+        (void)close(v[1]);
+        return S3_ERROR;
     }
 
-    pam_end(pamh, PAM_SUCCESS);
+    if (pid == 0) {
 
-    return S3_OK;
+        /* the auth child: the pam state never rides the daemon - the
+         * fd hygiene of the holder (P8S-02) keeps the daemon fds
+         * away, the password copies die with the child (P8S-06) */
+
+        struct pam_conv conv = {.conv = s3_ssh3_pam_auth_conv, .appdata_ptr = (void *)password};
+        pam_handle_t   *pamh = NULL;
+        char            frame[300];
+        struct rlimit   rl;
+        size_t          off;
+        int             fd, lim, fn, rc;
+
+        (void)close(v[0]);
+
+        if (v[1] != 3 && dup2(v[1], 3) != 3) {
+            _exit(127);
+        }
+
+        lim = 4096;
+
+        if (getrlimit(RLIMIT_NOFILE, &rl) == 0 && rl.rlim_cur != RLIM_INFINITY &&
+            rl.rlim_cur < (rlim_t)lim) {
+            lim = (int)rl.rlim_cur;
+        }
+
+        for (fd = 4; fd < lim; fd++) {
+            (void)close(fd);
+        }
+
+        rc = confdir != NULL ? pam_start_confdir(service, user, &conv, confdir, &pamh)
+                             : pam_start(service, user, &conv, &pamh);
+
+        if (rc == PAM_SUCCESS) {
+
+            rc = pam_authenticate(pamh, 0);
+
+            if (rc == PAM_SUCCESS) {
+                fn = snprintf(frame, sizeof(frame), "0");
+                pam_end(pamh, PAM_SUCCESS);
+            } else {
+                fn = snprintf(frame, sizeof(frame), "1%s", pam_strerror(pamh, rc));
+                pam_end(pamh, rc);
+            }
+
+        } else {
+            fn = snprintf(frame, sizeof(frame), "1pam_start: %s", pam_strerror(NULL, rc));
+        }
+
+        off = 0;
+
+        while (off < (size_t)fn) {
+
+            ssize_t w = write(3, frame + off, (size_t)fn - off);
+
+            if (w <= 0) {
+                _exit(2);
+            }
+
+            off += (size_t)w;
+        }
+
+        /* the child owns the copy-on-write image of the password: the
+         * scrub before the exit keeps the secret out of the heap the
+         * child leaves behind (the daemon side never holds it past
+         * the caller) */
+
+        explicit_bzero((void *)password, strlen(password) + 1);
+
+        _exit(0);
+    }
+
+    (void)close(v[1]);
+
+    return s3_ssh3_pam_auth_wait(pid, v[0], errbuf, errsz);
 }
 
 s3_int_t
-s3_ssh3_pam_authenticate(const char *service, const char *user, const char *password,
-                         char *errbuf, size_t errsz)
+s3_ssh3_pam_authenticate(const char *service, const char *user, const char *password, char *errbuf,
+                         size_t errsz)
 {
     if (errbuf != NULL && errsz > 0) {
         errbuf[0] = '\0';
@@ -269,38 +489,46 @@ s3_ssh3_pam_cgroup_scope(char *buf, size_t cap)
         return;
     }
 
-    if (fgets(line, sizeof(line), f) != NULL) {
+    /* the "0::" line rides the walk, not the first line (P8S-08): on
+     * the hybrid v1/v2 hosts the unified line is not the first - the
+     * first-line read used to answer the empty scope quietly */
 
-        const char *p = strstr(line, "0::");
+    while (fgets(line, sizeof(line), f) != NULL) {
+
+        const char *p;
         size_t      n;
 
-        if (p != NULL) {
-
-            p += 3;
-            n = strlen(p);
-
-            while (n > 0 && (p[n - 1] == '\n' || p[n - 1] == '\r')) {
-                n--;
-            }
-
-            if (n >= cap) {
-                n = cap - 1;
-            }
-
-            memcpy(buf, p, n);
-            buf[n] = '\0';
+        if (strncmp(line, "0::", 3) != 0) {
+            continue;
         }
+
+        p = line + 3;
+        n = strlen(p);
+
+        while (n > 0 && (p[n - 1] == '\n' || p[n - 1] == '\r')) {
+            n--;
+        }
+
+        if (n >= cap) {
+            n = cap - 1;
+        }
+
+        memcpy(buf, p, n);
+        buf[n] = '\0';
+
+        break;
     }
 
     (void)fclose(f);
 }
 
 /* the holder child body: the acct + the session open, the verdict
- * ride out, then the command pipe carries the end */
+ * ride out, then the command pipe carries the end; the confdir form
+ * serves the stands (NULL rides /etc/pam.d) */
 
 static void
-s3_ssh3_pam_holder(int service_pipe, int cmd_pipe, const char *service, const char *user,
-                   const char *host, const char *tty)
+s3_ssh3_pam_holder(int service_pipe, int cmd_pipe, const char *confdir, const char *service,
+                   const char *user, const char *host, const char *tty)
 {
     struct pam_conv conv = {.conv = s3_ssh3_pam_conv, .appdata_ptr = NULL};
     pam_handle_t   *pamh = NULL;
@@ -311,7 +539,11 @@ s3_ssh3_pam_holder(int service_pipe, int cmd_pipe, const char *service, const ch
     int             rc, n;
     char            byte;
 
-    rc = pam_start(service != NULL ? service : S3_SSH3_PAM_DEFAULT_SERVICE, user, &conv, &pamh);
+    rc = confdir != NULL
+             ? pam_start_confdir(service != NULL ? service : S3_SSH3_PAM_DEFAULT_SERVICE, user,
+                                 &conv, confdir, &pamh)
+             : pam_start(service != NULL ? service : S3_SSH3_PAM_DEFAULT_SERVICE, user, &conv,
+                         &pamh);
 
     if (rc != PAM_SUCCESS) {
         n = snprintf(err, sizeof(err), "1pam_start: %s", pam_strerror(NULL, rc));
@@ -415,6 +647,15 @@ s3_int_t
 s3_ssh3_pam_session_start(s3_pool_t *pool, const char *service, const char *user, const char *host,
                           const char *tty, s3_ssh3_pam_session_t **out, char *errbuf, size_t errsz)
 {
+    return s3_ssh3_pam_session_start_confdir(pool, NULL, service, user, host, tty, out, errbuf,
+                                             errsz);
+}
+
+s3_int_t
+s3_ssh3_pam_session_start_confdir(s3_pool_t *pool, const char *confdir, const char *service,
+                                  const char *user, const char *host, const char *tty,
+                                  s3_ssh3_pam_session_t **out, char *errbuf, size_t errsz)
+{
     s3_ssh3_pam_session_t *pam;
     int                    to_child[2], from_child[2];
     pid_t                  pid;
@@ -431,6 +672,39 @@ s3_ssh3_pam_session_start(s3_pool_t *pool, const char *service, const char *user
 
     if (pool == NULL || service == NULL || *service == '\0' || user == NULL || *user == '\0' ||
         out == NULL) {
+        return S3_DECLINED;
+    }
+
+    /*
+     * the missing config fails closed before the fork (P8S-04): the
+     * holder used to pam_start blind - the empty stack of the missing
+     * service file answers the no-op success for the whole session
+     * half; the too-long pair is the absent config (P8S-07)
+     */
+
+    if (confdir != NULL) {
+
+        char path[512];
+        int  pn;
+
+        pn = snprintf(path, sizeof(path), "%s/%s", confdir, service);
+
+        if (pn < 0 || (size_t)pn >= sizeof(path) || access(path, R_OK) != 0) {
+
+            if (errbuf != NULL && errsz > 0) {
+                snprintf(errbuf, errsz, "the pam service config %s/%s is missing or too long",
+                         confdir, service);
+            }
+
+            return S3_DECLINED;
+        }
+
+    } else if (s3_ssh3_pam_service_present(service) != 1) {
+
+        if (errbuf != NULL && errsz > 0) {
+            snprintf(errbuf, errsz, "the pam service config /etc/pam.d/%s is missing", service);
+        }
+
         return S3_DECLINED;
     }
 
@@ -458,6 +732,9 @@ s3_ssh3_pam_session_start(s3_pool_t *pool, const char *service, const char *user
 
         /* the holder: the pam state lives here the whole session */
 
+        struct rlimit rl;
+        int           fd, lim;
+
         (void)close(from_child[0]);
         (void)close(to_child[1]);
         (void)dup2(to_child[0], STDIN_FILENO);
@@ -466,7 +743,30 @@ s3_ssh3_pam_session_start(s3_pool_t *pool, const char *service, const char *user
             (void)close(to_child[0]);
         }
 
-        s3_ssh3_pam_holder(from_child[1], STDIN_FILENO, service, user, host, tty);
+        /*
+         * the fd hygiene (P8S-02): the holder pins the service pipe
+         * on the 3 and closes everything above the stdio - the
+         * listener, the accepted connections and the foreign pty
+         * masters used to ride into the holder alive, and the port of
+         * a restarted daemon stayed held until the last holder died
+         */
+
+        if (from_child[1] != 3 && dup2(from_child[1], 3) != 3) {
+            _exit(127);
+        }
+
+        lim = 4096;
+
+        if (getrlimit(RLIMIT_NOFILE, &rl) == 0 && rl.rlim_cur != RLIM_INFINITY &&
+            rl.rlim_cur < (rlim_t)lim) {
+            lim = (int)rl.rlim_cur;
+        }
+
+        for (fd = 4; fd < lim; fd++) {
+            (void)close(fd);
+        }
+
+        s3_ssh3_pam_holder(3, STDIN_FILENO, confdir, service, user, host, tty);
         _exit(0);
     }
 
@@ -501,14 +801,39 @@ s3_ssh3_pam_session_start(s3_pool_t *pool, const char *service, const char *user
     (void)fcntl(from_child[0], F_SETFL, O_NONBLOCK);
 
     {
-        size_t total = 0;
+        size_t          total = 0;
+        struct timespec t0, t1;
+
+        (void)clock_gettime(CLOCK_MONOTONIC, &t0);
 
         while (total < sizeof(buf) - 1) {
 
             struct pollfd pf = {.fd = from_child[0], .events = POLLIN, .revents = 0};
+            long long     remain;
             ssize_t       k;
 
-            if (poll(&pf, 1, S3_SSH3_PAM_VERDICT_MS) <= 0 || !(pf.revents & POLLIN)) {
+            (void)clock_gettime(CLOCK_MONOTONIC, &t1);
+
+            remain =
+                (long long)S3_SSH3_PAM_VERDICT_TOTAL_MS -
+                ((long long)(t1.tv_sec - t0.tv_sec) * 1000 + (t1.tv_nsec - t0.tv_nsec) / 1000000);
+
+            /*
+             * the total deadline of the frame (P8S-03): the per-poll
+             * timeout alone let the "dripping" holder pull the loop
+             * forever - the registration costs the session its cap,
+             * never the daemon
+             */
+
+            if (remain <= 0) {
+                break;
+            }
+
+            if (poll(&pf, 1,
+                     (int)(remain < (long long)S3_SSH3_PAM_VERDICT_MS ? remain
+                                                                      : S3_SSH3_PAM_VERDICT_MS)) <=
+                    0 ||
+                !(pf.revents & POLLIN)) {
                 /* the deadline: a module wedged between the verdict
                  * and the close - the partial frame rides below */
 
@@ -562,9 +887,12 @@ s3_ssh3_pam_session_start(s3_pool_t *pool, const char *service, const char *user
     /*
      * the env entries + the scope of the ok frame: the entries are
      * NUL-terminated, the empty entry ends the env block, the tail is
-     * the scope path.  the parse is best-effort - a truncated frame
-     * keeps the session registered, the entries are the enhancement
-     * of the session context, never the policy
+     * the scope path.  the parse keeps the session registered on the
+     * partial frame - the entries are the enhancement of the session
+     * context, never the policy; the scope tail rides only behind the
+     * whole env block and only NUL-terminated (P8S-05: the deadline
+     * mid-frame used to land the unterminated env line in the scope
+     * whole, and the truncated tail used to pass for the path)
      */
 
     {
@@ -572,6 +900,7 @@ s3_ssh3_pam_session_start(s3_pool_t *pool, const char *service, const char *user
         const char *end = buf + n;
         size_t      count = 0;
         const char *z;
+        int         whole = 0;
 
         /* the pass counts the env entries, the pool frame allocates
          * once, the second pass copies them out */
@@ -580,6 +909,7 @@ s3_ssh3_pam_session_start(s3_pool_t *pool, const char *service, const char *user
 
             if (z == q) {
                 q = z + 1;
+                whole = 1;
                 break;
             }
 
@@ -613,12 +943,17 @@ s3_ssh3_pam_session_start(s3_pool_t *pool, const char *service, const char *user
             }
         }
 
-        if (q < end && (size_t)(end - q) < sizeof(pam->scope)) {
+        if (whole && q < end) {
 
-            size_t sn = (size_t)(end - q);
+            const char *z2 = memchr(q, '\0', (size_t)(end - q));
 
-            memcpy(pam->scope, q, sn);
-            pam->scope[sn] = '\0';
+            if (z2 != NULL && z2 + 1 == end && (size_t)(z2 - q) < sizeof(pam->scope)) {
+
+                size_t sn = (size_t)(z2 - q);
+
+                memcpy(pam->scope, q, sn);
+                pam->scope[sn] = '\0';
+            }
         }
     }
 
@@ -681,6 +1016,16 @@ s3_ssh3_pam_session_scope(const s3_ssh3_pam_session_t *session)
     return session->scope;
 }
 
+s3_int_t
+s3_ssh3_pam_session_pid(const s3_ssh3_pam_session_t *session)
+{
+    if (session == NULL) {
+        return -1;
+    }
+
+    return (s3_int_t)session->pid;
+}
+
 #else /* the builds without the pam headers: the decline stub */
 
 #include <s3_core.h>
@@ -716,6 +1061,16 @@ s3_ssh3_pam_session_start(s3_pool_t *pool, const char *service, const char *user
     return S3_DECLINED;
 }
 
+s3_int_t
+s3_ssh3_pam_session_start_confdir(s3_pool_t *pool, const char *confdir, const char *service,
+                                  const char *user, const char *host, const char *tty,
+                                  s3_ssh3_pam_session_t **out, char *errbuf, size_t errsz)
+{
+    (void)confdir;
+
+    return s3_ssh3_pam_session_start(pool, service, user, host, tty, out, errbuf, errsz);
+}
+
 void
 s3_ssh3_pam_session_end(s3_ssh3_pam_session_t *session)
 {
@@ -739,6 +1094,14 @@ s3_ssh3_pam_session_scope(const s3_ssh3_pam_session_t *session)
 }
 
 s3_int_t
+s3_ssh3_pam_session_pid(const s3_ssh3_pam_session_t *session)
+{
+    (void)session;
+
+    return -1;
+}
+
+s3_int_t
 s3_ssh3_pam_available(void)
 {
     return 0;
@@ -755,9 +1118,14 @@ s3_int_t
 s3_ssh3_pam_service_present(const char *service)
 {
     char path[256];
+    int  n;
 
-    snprintf(path, sizeof(path), "/etc/pam.d/%s",
-             service != NULL ? service : S3_SSH3_PAM_DEFAULT_SERVICE);
+    n = snprintf(path, sizeof(path), "/etc/pam.d/%s",
+                 service != NULL ? service : S3_SSH3_PAM_DEFAULT_SERVICE);
+
+    if (n < 0 || (size_t)n >= sizeof(path)) {
+        return 0;
+    }
 
     return access(path, R_OK) == 0 ? 1 : 0;
 }
@@ -770,8 +1138,8 @@ s3_ssh3_pam_service_present(const char *service)
  */
 
 s3_int_t
-s3_ssh3_pam_authenticate(const char *service, const char *user, const char *password,
-                         char *errbuf, size_t errsz)
+s3_ssh3_pam_authenticate(const char *service, const char *user, const char *password, char *errbuf,
+                         size_t errsz)
 {
     (void)service;
     (void)user;
