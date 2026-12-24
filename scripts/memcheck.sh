@@ -28,6 +28,12 @@ command -v valgrind >/dev/null 2>&1 || {
 
 mkdir -p "$LOGDIR"
 
+# the sweep marker: the pins that read the supervisor overhead (the
+# valgrind fds of the child, the timing shapes) relax under it - the
+# memory contract stays the verdict
+
+export S3_TEST_MEMCHECK=1
+
 if [ $# -gt 0 ]; then
 
     BINARIES=""

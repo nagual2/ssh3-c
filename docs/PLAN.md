@@ -826,6 +826,7 @@ MTU интерфейса/маршрута (обзор платформенных
 | 1 | `stderr` небуферизован в S3_TEST_MAIN и CA-main — mingw-редирект буферизует, крэш терял маркеры/FAIL-строки | `tests/s3_test.h`, `tests/test_ssh3_ca.c` |
 | 2 | Diag-ручка `S3_TEST_LOG_LEVEL` (nginx-шкала, 152 = полный event-trace) | `tests/s3_quic_tls_helper.h` |
 | 3 | Каскадный guard flow-ноги: стагнация хендшейка отвечает FAIL, а не NULL-deref | `tests/test_h3_uni.c` |
+| 4 | Пин fd-гигиены holder'а (`cnt <= 5`) — только на plain-прогонах: маркер `S3_TEST_MEMCHECK` (valgrind-ребёнок несёт supervisor-fds; контракт — walk of the close, вердикт свита — память). Ночной свит `c4af85e` краснел именно на этой ноге | `tests/test_ssh3_pam.c`, `scripts/memcheck.sh` |
 
 ### 26.4. Приёмка
 

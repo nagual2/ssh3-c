@@ -238,7 +238,18 @@ test_ssh3_pam(void)
                 (void)closedir(d);
 
                 S3_ASSERT(cnt >= 4); /* the stdio + the service pipe */
-                S3_ASSERT(cnt <= 5); /* the noise stayed out */
+
+                /*
+                 * the tight bound rides the plain runs only: under the
+                 * valgrind sweep the child carries the supervisor fds
+                 * of its own (the daemon fds still stayed out - the
+                 * walk of the close is the contract, S3_TEST_MEMCHECK
+                 * marks the sweep runner)
+                 */
+
+                if (getenv("S3_TEST_MEMCHECK") == NULL) {
+                    S3_ASSERT(cnt <= 5); /* the noise stayed out */
+                }
             }
 
             /* the accessors of the permit session: no env quoted, no
