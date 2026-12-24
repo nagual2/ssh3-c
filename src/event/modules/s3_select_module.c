@@ -87,17 +87,20 @@ s3_select_grow_index(s3_log_t *log)
 static s3_int_t
 s3_select_init(s3_event_ctx_t *ctx)
 {
-    if (event_index == NULL) {
-        FD_ZERO(&master_read_fd_set);
-        FD_ZERO(&master_write_fd_set);
-        nevents = 0;
-    }
-
     /*
-     * the descriptors wait through the ctx pool lifetime, the index
-     * grows on demand and outlives the pool in the process globals
-     * (the epoll module keeps its descriptor the same way)
+     * the backend state resets on every ctx_init: the descriptors of
+     * the previous context died with its pool (the stands and the
+     * legs run the sequential ctxs, the epoll module builds a fresh
+     * epfd the same way) - the stale fds of the dead ctx used to
+     * poison the first select() of the next one (10038, the stale
+     * drops and the ghost counts of the flow legs)
      */
+
+    FD_ZERO(&master_read_fd_set);
+    FD_ZERO(&master_write_fd_set);
+    nevents = 0;
+    max_read = 0;
+    max_write = 0;
 
     if (s3_select_grow_index(ctx->log) != S3_OK) {
         return S3_ERROR;

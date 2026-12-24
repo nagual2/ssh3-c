@@ -73,7 +73,7 @@
         "CMAKE_BUILD_TYPE": "Release",
         "CMAKE_C_FLAGS_RELEASE": "-O3 -g -DNDEBUG",
         "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
-        "CMAKE_EXE_LINKER_FLAGS": "-static"
+        "CMAKE_EXE_LINKER_FLAGS": "-static -Wl,--stack,8388608"
       }
     },
     {

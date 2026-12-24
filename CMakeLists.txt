@@ -80,6 +80,7 @@ if(WIN32)
         src/os/win/s3_os_init.c
         src/os/win/s3_udp_recv.c
         src/os/win/s3_udp_sendmsg_chain.c
+        src/os/win/s3_udp_buffers.c
         src/os/win/s3_udp_msg.c
         src/event/s3_event.c
         src/event/s3_event_posted.c
@@ -394,6 +395,7 @@ set(S3_CORE_SOURCES
     src/event/modules/s3_epoll_module.c
     src/os/unix/s3_udp_sendmsg_chain.c
     src/os/unix/s3_udp_recv.c
+    src/os/unix/s3_udp_buffers.c
     src/os/unix/s3_nonblocking.c
     src/os/unix/s3_sock_ntop.c
     src/os/unix/s3_https_fetch.c

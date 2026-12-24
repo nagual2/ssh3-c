@@ -70,6 +70,7 @@
 #include <s3_h3.h>
 #include <s3_h3_uni.h>
 #include <s3_nonblocking.h>
+#include <s3_udp_buffers.h>
 #include <s3_quic.h>
 #include <s3_quic_connection.h>
 #include <s3_quic_output.h>
@@ -9538,6 +9539,12 @@ main(int argc, char **argv)
             s3_log_error(S3_LOG_ERR, &s3_srv_log, s3_socket_errno, "socket() failed");
             return 1;
         }
+
+        /* the carrier socket of the quic datagrams: the platform
+         * defaults drop the big datagrams (the windows rcvbuf rides
+         * 64 K) */
+
+        s3_udp_buffers(fd);
 
         if (listen_sa[0].ss_family == AF_INET6) {
 

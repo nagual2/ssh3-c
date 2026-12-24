@@ -123,6 +123,7 @@ typedef unsigned short u_short;
 #include <s3_h3.h>
 #include <s3_h3_uni.h>
 #include <s3_nonblocking.h>
+#include <s3_udp_buffers.h>
 #include <s3_quic.h>
 #include <s3_quic_connection.h>
 #include <s3_quic_output.h>
@@ -16658,6 +16659,12 @@ main(int argc, char **argv)
                         s3_cli_net_cleanup();
                         return S3_CLI_EXIT_ERROR;
                     }
+
+                    /* the carrier socket of the quic datagrams: the
+                     * platform defaults drop the big datagrams (the
+                     * windows rcvbuf rides 64 K) */
+
+                    s3_udp_buffers(fd);
 
                     if (s3_nonblocking(fd) != S3_OK) {
                         fprintf(stderr, "ssh3: the jump nonblocking mode failed\n");

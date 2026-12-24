@@ -209,7 +209,11 @@ main(int argc, char **argv)
          * command - the relative init made a root no later command
          * saw */
 
+#if (S3_WIN32)
+        if (_fullpath(real, target, sizeof(real)) == NULL) {
+#else
         if (realpath(target, real) == NULL) {
+#endif
             fprintf(stderr, "ssh3-ca: the canonical path of %s is unresolved\n", target);
             return 1;
         }

@@ -21,6 +21,7 @@
 
 #if (S3_WIN32)
 #include <direct.h>
+#include <io.h>
 #endif
 
 #include <stdio.h>
@@ -102,7 +103,11 @@ s3_ca_key_write(const char *path, EVP_PKEY *key)
     /* the durability of the root (P6S-07): the fflush rides the FILE
      * buffers down, the fsync rides the page cache down */
 
+#if (S3_WIN32)
+    if (fflush(f) != 0 || _commit(fd) != 0) {
+#else
     if (fflush(f) != 0 || fsync(fd) != 0) {
+#endif
         rc = S3_ERROR;
     }
 
@@ -759,6 +764,22 @@ done:
 /* the index of the issued certs: one line
  * serial|type|subject|notafter|status - the append of one issuance */
 
+/*
+ * the replace-rename of the state files: the posix rename() replaces
+ * the existing target, the win32 MoveFile refuses it - the index and
+ * the CRL land atomically on both platforms (the win-ca leg)
+ */
+
+static int
+s3_ca_rename_replace(const char *from, const char *to)
+{
+#if (S3_WIN32)
+    return MoveFileExA(from, to, MOVEFILE_REPLACE_EXISTING) != 0 ? 0 : -1;
+#else
+    return rename(from, to);
+#endif
+}
+
 static s3_int_t
 s3_ca_index_append(s3_ssh3_ca_t *ca, const char *serial, char type, const char *subject,
                    long notafter)
@@ -781,7 +802,11 @@ s3_ca_index_append(s3_ssh3_ca_t *ca, const char *serial, char type, const char *
     /* the durability of the index (P6S-07): the issued cert and the
      * index line land together or the revocation loses the entry */
 
+#if (S3_WIN32)
+    if (fflush(f) != 0 || _commit(fileno(f)) != 0) {
+#else
     if (fflush(f) != 0 || fsync(fileno(f)) != 0) {
+#endif
         (void)fclose(f);
         return S3_ERROR;
     }
@@ -860,7 +885,7 @@ s3_ca_index_mark_revoke(s3_ssh3_ca_t *ca, const char *serial)
     (void)fclose(in);
     (void)fclose(out);
 
-    if (marked && rename(tmp, path) != 0) {
+    if (marked && s3_ca_rename_replace(tmp, path) != 0) {
         (void)unlink(tmp);
         return S3_ERROR;
     }
@@ -1053,7 +1078,7 @@ s3_ca_crl_rebuild(s3_ssh3_ca_t *ca)
 
     (void)snprintf(path, sizeof(path), "%s/crl.pem", ca->dir);
 
-    if (rename(tmp, path) != 0) {
+    if (s3_ca_rename_replace(tmp, path) != 0) {
         (void)unlink(tmp);
         goto done;
     }

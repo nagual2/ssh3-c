@@ -786,8 +786,70 @@ PASS-8 (сторонний аудит, PR #29) после фикса P1 (§24) �
 | 1 | Таймаут auth-ребёнка не покрыт юнитом | замедлителя среди стандартных pam-модулей нет; 15-секундная нога в suite не кладётся; путь defensive, читан |
 | 2 | P8S-05 не покрыт юнитом напрямую | усечённый кадр требует медленного holder'а; гард — код-парсер + аргумент в комментарии |
 | 3 | P8A-01/02/03 без юнитов | T-B7 (descope): `app/` без харнесса; правки держатся на чтении + полном suite |
-| 4 | P8T-06…08 (WIN) — вне волны | живые windows-прогоны — отдельная процедура (VM); T-B15/T-B7 не тронуты |
+| 4 | P8T-06…08 (WIN) — вне волны | закрыты волной §26 (2026-12-23) |
 | 5 | clang-format 18.1.3 | нормализация зацепила 3–4 до-существующие строки (`ssh3_server.c`, `ssh3_ca.c`, объявления в `.h`) — принятая косметика форматтера |
+
+## 26. Windows-отладка в VM — WIN-UNI-1, WIN-CA-1, WIN-E2E-1, T-B15 (2026-12-23)
+
+Директива Пилота: живые windows-прогоны — на виртуальном Windows-сервере.
+Стенд: VM `srv-dev` (Windows Server 2025, Hyper-V хоста BOOK25, PowerShell
+Direct `Invoke-Command -VMName`, креды `srv-dev.cred.xml`), сборка — mingw-w64
+кросс из WSL (`cmake --preset windows-core`, OpenSSL 3.5.9 mingw, `-static`),
+трансфер exe — чанковый base64 через PS Direct (без сетевых изменений в VM).
+Откат по test-lifetime: каталог `C:\tests\ssh3c`, ключ LocalDumps, `Stop-VM srv-dev`.
+
+### 26.1. Корни и фиксы
+
+| № | Id | Корень | Фикс | Где |
+|---|----|--------|------|-----|
+| 1 | WIN-UNI-1 | select-бэкенд держал master-наборы и event-index в process globals: сокеты закрытой ноги оставались в наборах, первый `select()` следующей ноги ловил 10038 → stale-drop → ghost-счёт `1:2` → хендшейк голодал → тест дерейфил NULL (каскад). Linux-epoll строит свежий epfd на каждый ctx — потому на Linux зелено | сброс состояния безусловно в `init` (последовательные ctx — канон стендов; параллельные ctx и раньше не поддерживались globals) + каскадный guard в ноге flow теста | `src/event/modules/s3_select_module.c`, `tests/test_h3_uni.c` |
+| 2 | WIN-CA-1 | (а) стек exe 2 МБ (mingw-дефолт) против 8 МБ Linux — фолт на входе `X509_CRL_get_REVOKED` (push на guard-странице) глубоко в leg'е revoke; (б) `rename()` Windows не заменяет существующий файл — `index`/`crl.pem` через tmp+rename падали на повторной записи | `-Wl,--stack,8388608` в пресете windows-core; `s3_ca_rename_replace` (MoveFileEx + REPLACE_EXISTING) для index/CRL; `_commit`-ветки fsync и `_fullpath`-ветка realpath (mingw не собирался вообще с `beb2d2d` — до-существующий разлом) | `CMakePresets.json`, `src/ssh3/s3_ssh3_ca.c`, `app/ssh3_ca.c` |
+| 3 | WIN-E2E-1 (частично) | win `s3_udp_sendmsg_chain` склеивал всю цепочку QUIC-пакетов (~54 × 1200 = 64 КБ) в **один** датаграмм (WSASendTo с N WSABUF): peer парсит только ведущий пакет, хвост полёта теряет acks — симметричная PTO-смерть больших ног. Linux расщепляет UDP_SEGMENT'ом (GSO) | без GSO каждый пакет цепочки уходит отдельной датаграммой | `src/os/win/s3_udp_sendmsg_chain.c` |
+| 4 | инфра | rcvbuf UDP Windows — 64 КБ без автотюнинга против ~208 КБ Linux | шов `s3_udp_buffers` (unix/win), вызов на QUIC-носителях: сервер-листенер, клиент-dial, тестовые env | `src/os/{unix,win}/s3_udp_buffers.{c,h}`, `app/ssh3_{server,client}.c`, `tests/test_h3_uni.c`, `tests/test_quic_e2e.c` |
+| 5 | T-B15 свит | mkstemp-шаблоны тестов `/tmp/...` — на стенде `C:\tmp` не существует → `fd != -1` каскады (quic_ssl 29 ассертов, trust_store 15) | шов `s3_test_tmp_template` (TEMP/TMP runner'а), перенесены точки quic_ssl (×3) и trust_store (×2 + update-dir ×2) | `tests/s3_quic_tls_helper.h`, `tests/test_quic_ssl.c`, `tests/test_trust_store.c` |
+
+### 26.2. Открытый хвост — точный корень WIN-E2E-1
+
+После фиксов №3/№4 нога больших потоков всё ещё деградирует: DPLPMTUD
+(канон ngtcp2) поднимает path MTU до ~64 КБ (loopback доставляет одиночные
+гигантские датаграммы), под встречной нагрузкой IP-фрагментация 64-КБ
+датаграмм (vswitch MTU 1500) коллапсирует — приёмник перестаёт читать
+(в трассе rx замирает при живых tx), оба пира умирают по PTO, тест виснет
+на пост-мортемном пустом select. Направление фикса — потолок discovery по
+MTU интерфейса/маршрута (обзор платформенных API) — отдельное изменение,
+подтверждено трассами `e2e-run2/4.err` (стенд).
+
+### 26.3. Гигиена тестов
+
+| № | Суть | Где |
+|---|------|-----|
+| 1 | `stderr` небуферизован в S3_TEST_MAIN и CA-main — mingw-редирект буферизует, крэш терял маркеры/FAIL-строки | `tests/s3_test.h`, `tests/test_ssh3_ca.c` |
+| 2 | Diag-ручка `S3_TEST_LOG_LEVEL` (nginx-шкала, 152 = полный event-trace) | `tests/s3_quic_tls_helper.h` |
+| 3 | Каскадный guard flow-ноги: стагнация хендшейка отвечает FAIL, а не NULL-deref | `tests/test_h3_uni.c` |
+
+### 26.4. Приёмка
+
+GREEN на стенде: `test_h3_uni` (был каскадный segfault), `test_ssh3_ca` (был
+segfault в libcrypto), `test_quic_ssl` (было 29 ассертов), `test_trust_store`
+(было 15) — OK; `test_udp` OK — WIN-UDP-1 (P8T-09) верифицирована живым
+прогоном. Свит всех 40 тестовых exe windows-core на srv-dev — §26.4.1.
+Linux-регресс: полный suite 58/58 `linux-release` (unix-ветка буферов +
+CMake-включение + правки тестов), сборка без warning (`-Werror`).
+`clang-format --dry-run -Werror` по изменённым файлам — чисто. CI GitHub — success.
+
+### 26.4.1. Сводка свита srv-dev (40 тестовых exe windows-core)
+
+| Вердикт | Тесты |
+|---------|-------|
+| **OK (39)** | buf, event, h3_parse, h3_qpack, **h3_uni**, log, os_win, pool, queue, quic_ack, quic_core, quic_frames, quic_output, quic_protection, **quic_ssl**, quic_tokens, quic_transport, rbtree, ssh3_aia, **ssh3_ca**, ssh3_channel, ssh3_cm, ssh3_conversation, ssh3_dgram, ssh3_dos_guard, ssh3_forward, ssh3_forward_policy, ssh3_frame, ssh3_hostkey, ssh3_message, ssh3_request, ssh3_reverse, ssh3_sftp_codec, ssh3_version, ssh3_wire, sshfp, string, **trust_store**, udp |
+| **TIMEOUT (1)** | quic_e2e — открытый корень §26.2 (DPLPMTUD × фрагментация) |
+
+### 26.5. Остаток (backlog)
+
+| № | Пункт | Почему остался |
+|---|-------|----------------|
+| 1 | WIN-E2E-1 хвост: DPLPMTUD × фрагментация (§26.2) | потолок MTU по интерфейсу/маршруту — отдельное изменение с трассами стенда |
+| 2 | IOCP-бэкенд (P9 backlog) | select остаётся однопоточным compat-бэкендом; многие соединения — только IOCP |
 
 ### 25.3. Приёмка
 

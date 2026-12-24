@@ -231,6 +231,58 @@ s3_sendmsg_vec(s3_connection_t *c, s3_iovec_t *vec)
         wbuf[i].len = (ULONG)vec->iovs[i].iov_len;
     }
 
+    /*
+     * the gso-less platform sends each packet of the coalesced chain
+     * as its own datagram: the single WSASendTo of the whole vector
+     * glues the quic packets into one oversized datagram - the peer
+     * parses only the leading packet and the tail of the flight
+     * starves the acks (the win e2e death of the big flow legs).  the
+     * unix mirror rides UDP_SEGMENT for the same split
+     */
+
+    if (vec->count > 1) {
+
+        ssize_t total = 0;
+
+        for (i = 0; i < vec->count; i++) {
+
+            sent = 0;
+            flags = 0;
+
+            if (WSASendTo((SOCKET)c->fd, &wbuf[i], 1, &sent, flags, c->sockaddr,
+                          (int)c->socklen, NULL, NULL) == SOCKET_ERROR) {
+                err = s3_socket_errno;
+
+                if (err == S3_EINTR) {
+                    i--;
+                    continue;
+                }
+
+                if (err == S3_EAGAIN) {
+                    return total > 0 ? total : (ssize_t)S3_AGAIN;
+                }
+
+                if (err == S3_EMSGSIZE) {
+
+                    /* the single packet over the path limit: drop it,
+                     * the peer recovers through the loss detection */
+
+                    s3_log_error(S3_LOG_ALERT, c->log, 0,
+                                 "sendmsg() dropped an oversized datagram");
+                    continue;
+                }
+
+                c->write->error = 1;
+                s3_log_error(S3_LOG_ERR, c->log, err, "WSASendTo() failed");
+                return (ssize_t)S3_ERROR;
+            }
+
+            total += (ssize_t)sent;
+        }
+
+        return total;
+    }
+
     sent = 0;
     flags = 0;
 
