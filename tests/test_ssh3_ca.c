@@ -474,6 +474,13 @@ main(void)
 
     char run[64];
 
+    /* the stderr rides unbuffered (the mingw redirect buffers it -
+     * the crash loses the leg markers and the FAIL lines) */
+
+    (void)setvbuf(stderr, NULL, _IONBF, 0);
+
+    fprintf(stderr, "main entered\n");
+
     (void)snprintf(run, sizeof(run), "s3ca-run-%d", (int)getpid());
 
 #if (S3_WIN32)

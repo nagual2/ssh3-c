@@ -204,7 +204,9 @@ test_build_system_union(void)
 {
     SSL_CTX *ctx_own, *ctx_sys;
     unsigned own_n, sys_n;
-    char     path[] = "/tmp/s3tscpXXXXXX";
+    char     path[128];
+
+    s3_test_tmp_template(path, sizeof(path), "s3tscpXXXXXX");
     int      fd;
     FILE    *f;
 
@@ -299,7 +301,13 @@ test_update(void)
 
     s3_test_tls_log_init();
 
-    snprintf(s3_update_dir, sizeof(s3_update_dir), "/tmp/s3tup%d", (int)getpid());
+    {
+        char tup[128];
+
+        s3_test_tmp_template(tup, sizeof(tup), "s3tup");
+        snprintf(s3_update_dir, sizeof(s3_update_dir), "%s.%d", tup, (int)getpid());
+    }
+
     s3_test_dir_make(s3_update_dir);
 
     /* the fixture: the two generated PEM certificates glued (the
@@ -380,7 +388,9 @@ static int
 test_bundle_overlay(void)
 {
     SSL_CTX *ctx;
-    char     path[] = "/tmp/s3tbndXXXXXX";
+    char     path[128];
+
+    s3_test_tmp_template(path, sizeof(path), "s3tbndXXXXXX");
     int      fd;
     FILE    *f;
     unsigned before, after;
@@ -617,7 +627,13 @@ test_update_verified(void)
 
     s3_test_tls_log_init();
 
-    snprintf(updir, sizeof(updir), "/tmp/s3tuv%d", (int)getpid());
+    {
+        char tuv[128];
+
+        s3_test_tmp_template(tuv, sizeof(tuv), "s3tuv");
+        snprintf(updir, sizeof(updir), "%s.%d", tuv, (int)getpid());
+    }
+
     s3_test_dir_make(updir);
 
     s3_trust_update_set_dir(updir);

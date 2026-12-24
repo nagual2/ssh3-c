@@ -79,6 +79,7 @@ static int s3_test_failures = 0;
     {                                                                                              \
         int failures;                                                                              \
         setvbuf(stdout, NULL, _IONBF, 0);                                                          \
+        setvbuf(stderr, NULL, _IONBF, 0);                                                          \
                                                                                                    \
         s3_test_winsock_init();                                                                    \
                                                                                                    \

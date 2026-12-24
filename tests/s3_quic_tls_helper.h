@@ -233,8 +233,43 @@ s3_test_tls_gen_cert(u_char *cert, size_t *cert_len, u_char *key, size_t *key_le
 static void
 s3_test_tls_log_init(void)
 {
+    const char *lv = getenv("S3_TEST_LOG_LEVEL");
+
     s3_test_tls_log.log_level = S3_LOG_INFO;
     s3_test_tls_log.fd = S3_INVALID_FILE;
+
+    /*
+     * the diag knob of the stands: the info default holds, the env
+     * rides the nginx scale (8 = the debug base, the masks OR in:
+     * 0x10 core, 0x20 alloc, 0x80 event - 152 reads the full event
+     * trace)
+     */
+
+    if (lv != NULL && *lv != '\0') {
+        s3_test_tls_log.log_level = (s3_uint_t)atoi(lv);
+    }
+}
+
+/*
+ * the mkstemp template of the stand legs: the POSIX /tmp holds on
+ * unix, the win stand rides the TEMP/TMP of the runner - the template
+ * directory must exist for mkstemp to answer a descriptor
+ */
+
+static inline void
+s3_test_tmp_template(char *buf, size_t cap, const char *suffix)
+{
+    const char *dir = getenv("TEMP");
+
+    if (dir == NULL || dir[0] == '\0') {
+        dir = getenv("TMP");
+    }
+
+    if (dir == NULL || dir[0] == '\0') {
+        dir = "/tmp";
+    }
+
+    (void)snprintf(buf, cap, "%s/%s", dir, suffix);
 }
 
 /*

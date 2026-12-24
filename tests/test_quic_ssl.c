@@ -981,7 +981,9 @@ test_ssl_ticket_key_file(void)
     size_t    cert_len, key_len;
     s3_str_t  alpn;
     s3_ssl_t *ssl, *ssl2;
-    char      path[] = "/tmp/s3tkeyXXXXXX";
+    char      path[128];
+
+    s3_test_tmp_template(path, sizeof(path), "s3tkeyXXXXXX");
     int       fd, i;
     FILE     *f;
 
@@ -1105,7 +1107,9 @@ static int
 test_ssl_write_full(void)
 {
     char big[256 * 1024];
-    char path[] = "/tmp/s3wfullXXXXXX";
+    char path[128];
+
+    s3_test_tmp_template(path, sizeof(path), "s3wfullXXXXXX");
     int  fds[2], fd;
     int  i;
 
@@ -1197,7 +1201,9 @@ test_ssl_write_full(void)
 static int
 test_server_client_cert(void)
 {
-    char      ca_pem_path[] = "/tmp/s3cclcaXXXXXX";
+    char      ca_pem_path[128];
+
+    s3_test_tmp_template(ca_pem_path, sizeof(ca_pem_path), "s3cclcaXXXXXX");
     u_char    pem[4096], pem_key[4096];
     size_t    pem_len = 0, pem_key_len = 0;
     s3_str_t  alpn;

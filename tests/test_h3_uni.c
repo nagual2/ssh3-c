@@ -25,6 +25,7 @@
 #include <s3_h3.h>
 #include <s3_h3_uni.h>
 #include <s3_nonblocking.h>
+#include <s3_udp_buffers.h>
 #include <s3_quic.h>
 #include <s3_quic_connection.h>
 
@@ -108,6 +109,8 @@ s3_test_env_init(s3_test_env_t *env)
     if (env->listen_fd == (s3_fd_t)-1) {
         return S3_ERROR;
     }
+
+    s3_udp_buffers(env->listen_fd);
 
     if (s3_nonblocking(env->listen_fd) != S3_OK) {
         return S3_ERROR;
@@ -193,6 +196,8 @@ s3_test_env_init(s3_test_env_t *env)
     if (env->cli_fd == (s3_fd_t)-1) {
         return S3_ERROR;
     }
+
+    s3_udp_buffers(env->cli_fd);
 
     if (s3_nonblocking(env->cli_fd) != S3_OK) {
         return S3_ERROR;
@@ -366,6 +371,17 @@ s3_test_h3_uni_flow(void)
     }
 
     S3_ASSERT(i < S3_TEST_PUMP_LIMIT);
+
+    /*
+     * the cascade guard: the legs below dereference the session
+     * handles - a stalled handshake answers the failure here instead
+     * of the NULL dereference crash (the win-uni class)
+     */
+
+    if (env->server == NULL || env->server->ssl == NULL || !env->server->ssl->handshaked ||
+        env->cli->ssl == NULL || !env->cli->ssl->handshaked) {
+        return s3_test_failures;
+    }
 
     server = env->server;
     cli = env->cli;

@@ -23,6 +23,7 @@
 #include <openssl/ssl.h>
 
 #include <s3_nonblocking.h>
+#include <s3_udp_buffers.h>
 #include <s3_quic.h>
 #include <s3_quic_connection.h>
 #include <s3_quic_output.h>
@@ -500,6 +501,8 @@ s3_test_env_init(s3_test_e2e_env_t *env)
         return S3_ERROR;
     }
 
+    s3_udp_buffers(env->listen_fd);
+
     if (s3_nonblocking(env->listen_fd) != S3_OK) {
         return S3_ERROR;
     }
@@ -585,6 +588,8 @@ s3_test_env_init(s3_test_e2e_env_t *env)
     if (env->cli_fd == (s3_fd_t)-1) {
         return S3_ERROR;
     }
+
+    s3_udp_buffers(env->cli_fd);
 
     if (s3_nonblocking(env->cli_fd) != S3_OK) {
         return S3_ERROR;
