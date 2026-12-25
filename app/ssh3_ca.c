@@ -193,7 +193,7 @@ main(int argc, char **argv)
 
     if (strcmp(argv[1], "init") == 0) {
 
-        char        real[512];
+        char       *resolved;
         const char *target = argc >= 3 ? argv[2] : dir;
 
         if (s3_ssh3_ca_init(target, NULL) != S3_OK) {
@@ -207,18 +207,21 @@ main(int argc, char **argv)
         /* the marker rides the canonical absolute path (P8A-02): the
          * raw argv used to resolve from the cwd of the following
          * command - the relative init made a root no later command
-         * saw */
+         * saw.  the NULL target lets the resolver allocate (P9A-01:
+         * the fixed 512 slot overflowed the stack when the canonical
+         * form of a long cwd rode past it) */
 
 #if (S3_WIN32)
-        if (_fullpath(real, target, sizeof(real)) == NULL) {
+        resolved = _fullpath(NULL, target, 0);
 #else
-        if (realpath(target, real) == NULL) {
+        resolved = realpath(target, NULL);
 #endif
+        if (resolved == NULL) {
             fprintf(stderr, "ssh3-ca: the canonical path of %s is unresolved\n", target);
             return 1;
         }
 
-        target = real;
+        target = resolved;
 
         printf("the CA state of %s rides: ca.key + ca.pem + index\n", target);
 
@@ -253,6 +256,8 @@ main(int argc, char **argv)
                         strerror(errno));
             }
         }
+
+        free(resolved);
 
         return 0;
     }

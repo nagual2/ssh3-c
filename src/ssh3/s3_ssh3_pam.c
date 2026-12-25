@@ -409,6 +409,14 @@ s3_ssh3_pam_auth_run(const char *confdir, const char *service, const char *user,
             fn = snprintf(frame, sizeof(frame), "1pam_start: %s", pam_strerror(NULL, rc));
         }
 
+        /* the snprintf length rides the untruncated would-be size
+         * (P9S-02): the truncation must clamp the write to the frame,
+         * the raw fn reads the stack past it */
+
+        if (fn >= (int)sizeof(frame)) {
+            fn = (int)sizeof(frame) - 1;
+        }
+
         off = 0;
 
         while (off < (size_t)fn) {

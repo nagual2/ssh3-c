@@ -479,8 +479,6 @@ main(void)
 
     (void)setvbuf(stderr, NULL, _IONBF, 0);
 
-    fprintf(stderr, "main entered\n");
-
     (void)snprintf(run, sizeof(run), "s3ca-run-%d", (int)getpid());
 
 #if (S3_WIN32)
