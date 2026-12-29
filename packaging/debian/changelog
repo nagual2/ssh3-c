@@ -1,3 +1,21 @@
+ssh3-c (0.5.32-1) unstable; urgency=medium
+
+  * New upstream release 0.5.32: the audit remediation of the passes
+    8-11 - the pam session registration turns idempotent across the
+    pty and exec requests of one channel, the holder and the auth
+    child keep the daemon file descriptors out and the pam refusal
+    frames clamp the snprintf lengths, the authenticate rides a
+    forked child with the bounded wait and answers the info and
+    error texts of the stack, the missing service config fails the
+    session half closed, the ca canonical path allocates its
+    resolver, the ca marker tolerates the reused pid, the final reap
+    of the pam children bounds its wait by the pidfd, the client
+    treats the bare trailing slash of the target as the default
+    path, the windows legs ride the per-packet datagrams and the
+    reset select state and the 8 M stack
+
+ -- ssh3-c maintainers <maintainers@example.com>  Mon, 29 Dec 2026 17:00:00 +0100
+
 ssh3-c (0.5.31-1) unstable; urgency=medium
 
   * New upstream release 0.5.31: the audit remediation of the passes
