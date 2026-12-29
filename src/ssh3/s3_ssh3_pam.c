@@ -199,21 +199,31 @@ s3_ssh3_pam_pidfd_open(pid_t pid)
  * the blocking waitpid of the old shape froze the loop forever) */
 
 static void
-s3_ssh3_pam_reap_killed(pid_t pid, int pfd)
+s3_ssh3_pam_reap_killed(pid_t pid, int *pfd)
 {
     int status;
 
-    if (pfd >= 0) {
+    if (*pfd >= 0) {
 
-        struct pollfd pf = {.fd = pfd, .events = POLLIN, .revents = 0};
+        struct pollfd pf = {.fd = *pfd, .events = POLLIN, .revents = 0};
+        int           r;
 
-        if (poll(&pf, 1, S3_SSH3_PAM_KILL_GRACE_MS) > 0 && (pf.revents & (POLLIN | POLLHUP)) != 0) {
+        do {
+            r = poll(&pf, 1, S3_SSH3_PAM_KILL_GRACE_MS);
+        } while (r < 0 && errno == EINTR);
+
+        if (r > 0 && (pf.revents & (POLLIN | POLLHUP)) != 0) {
             (void)waitpid(pid, &status, WNOHANG);
+            (void)close(*pfd);
+            *pfd = -1;
             return;
         }
 
         s3_log_error(S3_LOG_ALERT, &s3_stderr_log, 0,
                      "pam child %lld stays unreaped (the uninterruptible sleep)", (long long)pid);
+
+        (void)close(*pfd);
+        *pfd = -1;
 
         return;
     }
@@ -222,7 +232,7 @@ s3_ssh3_pam_reap_killed(pid_t pid, int pfd)
 }
 
 static s3_int_t
-s3_ssh3_pam_auth_wait(pid_t pid, int vfd, int pfd, char *errbuf, size_t errsz)
+s3_ssh3_pam_auth_wait(pid_t pid, int vfd, int *pfd, char *errbuf, size_t errsz)
 {
     char            buf[300];
     struct timespec t0;
@@ -503,7 +513,7 @@ s3_ssh3_pam_auth_run(const char *confdir, const char *service, const char *user,
          * the kill grace (P9S-01) */
 
         int      pfd = s3_ssh3_pam_pidfd_open(pid);
-        s3_int_t rc = s3_ssh3_pam_auth_wait(pid, v[0], pfd, errbuf, errsz);
+        s3_int_t rc = s3_ssh3_pam_auth_wait(pid, v[0], &pfd, errbuf, errsz);
 
         if (pfd >= 0) {
             (void)close(pfd);
@@ -627,7 +637,9 @@ s3_ssh3_pam_holder(int service_pipe, int cmd_pipe, const char *confdir, const ch
         /* the snprintf length rides the would-be size (P9S-02,
          * P10S-02): the clamp keeps the write inside the frame */
 
-        if (n < 0 || (size_t)n >= sizeof(err)) {
+        if (n < 0) {
+            n = 0;
+        } else if ((size_t)n >= sizeof(err)) {
             n = (int)sizeof(err) - 1;
         }
 
@@ -652,7 +664,9 @@ s3_ssh3_pam_holder(int service_pipe, int cmd_pipe, const char *confdir, const ch
     if (rc != PAM_SUCCESS) {
         n = snprintf(err, sizeof(err), "1acct: %s", pam_strerror(pamh, rc));
 
-        if (n < 0 || (size_t)n >= sizeof(err)) {
+        if (n < 0) {
+            n = 0;
+        } else if ((size_t)n >= sizeof(err)) {
             n = (int)sizeof(err) - 1;
         }
 
@@ -668,7 +682,9 @@ s3_ssh3_pam_holder(int service_pipe, int cmd_pipe, const char *confdir, const ch
     if (rc != PAM_SUCCESS) {
         n = snprintf(err, sizeof(err), "1open: %s", pam_strerror(pamh, rc));
 
-        if (n < 0 || (size_t)n >= sizeof(err)) {
+        if (n < 0) {
+            n = 0;
+        } else if ((size_t)n >= sizeof(err)) {
             n = (int)sizeof(err) - 1;
         }
 
@@ -879,7 +895,7 @@ s3_ssh3_pam_session_start_confdir(s3_pool_t *pool, const char *confdir, const ch
             (void)close(from_child[0]);
             (void)close(to_child[1]);
             (void)kill(pid, SIGKILL);
-            s3_ssh3_pam_reap_killed(pid, pfd);
+            s3_ssh3_pam_reap_killed(pid, &pfd);
             return S3_ERROR;
         }
 
@@ -961,7 +977,7 @@ s3_ssh3_pam_session_start_confdir(s3_pool_t *pool, const char *confdir, const ch
         (void)close(from_child[0]);
         (void)close(to_child[1]);
         (void)kill(pid, SIGKILL);
-        s3_ssh3_pam_reap_killed(pid, pam->pidfd);
+        s3_ssh3_pam_reap_killed(pid, &pam->pidfd);
 
         if (errbuf != NULL && errsz > 0) {
             snprintf(errbuf, errsz, "pam holder died before the verdict");
@@ -981,7 +997,7 @@ s3_ssh3_pam_session_start_confdir(s3_pool_t *pool, const char *confdir, const ch
         (void)close(from_child[0]);
         (void)close(to_child[1]);
         (void)kill(pid, SIGKILL);
-        s3_ssh3_pam_reap_killed(pid, pam->pidfd);
+        s3_ssh3_pam_reap_killed(pid, &pam->pidfd);
 
         return S3_DECLINED;
     }
@@ -1100,32 +1116,14 @@ s3_ssh3_pam_session_end(s3_ssh3_pam_session_t *session)
 
     (void)kill(session->pid, SIGKILL);
 
-    /*
-     * the final reap (P9S-01): the pidfd bounds the wait - the
+    /* the final reap (P9S-01): the pidfd bounds the wait - the
      * D-state shape that outlives the grace stays unreaped and named
-     * instead of blocking the loop forever (the fds and the memory
-     * die at the real exit)
-     */
+     * instead of blocking the loop forever; the pidfd closes and
+     * resets inside (P11S-02) */
 
-    if (session->pidfd >= 0) {
+    s3_ssh3_pam_reap_killed(session->pid, &session->pidfd);
 
-        struct pollfd pf = {.fd = session->pidfd, .events = POLLIN, .revents = 0};
-
-        if (poll(&pf, 1, S3_SSH3_PAM_KILL_GRACE_MS) > 0 && (pf.revents & (POLLIN | POLLHUP)) != 0) {
-            (void)waitpid(session->pid, &status, WNOHANG);
-        } else {
-            s3_log_error(S3_LOG_ALERT, &s3_stderr_log, 0,
-                         "pam holder %lld stays unreaped (the uninterruptible sleep)",
-                         (long long)session->pid);
-        }
-
-        (void)close(session->pidfd);
-        session->pidfd = -1;
-
-        return;
-    }
-
-    (void)waitpid(session->pid, &status, 0);
+    return;
 }
 
 char *const *
