@@ -16031,7 +16031,16 @@ main(int argc, char **argv)
             return S3_CLI_EXIT_ERROR;
         }
 
-        snprintf(s3_cli_path, sizeof(s3_cli_path), "%s", slash);
+        /*
+         * the bare trailing slash (the ssh2 finger habit: user@host/)
+         * carries no path - the default /ssh3-term rides instead of
+         * shaping the CONNECT :path into "/" the server gate answers
+         * 400 to (the srv-dev stand finding)
+         */
+
+        if (slash[1] != '\0') {
+            snprintf(s3_cli_path, sizeof(s3_cli_path), "%s", slash);
+        }
 
         if (colon != NULL) {
 
@@ -16093,7 +16102,10 @@ main(int argc, char **argv)
         s3_cli_operand_host(operand, strlen(operand));
     }
 
-    if (slash == NULL) {
+    /* the default rides when no operand path landed (no slash, or the
+     * bare trailing slash) */
+
+    if (s3_cli_path[0] == '\0') {
         snprintf(s3_cli_path, sizeof(s3_cli_path), "/ssh3-term");
     }
 
