@@ -411,7 +411,13 @@ s3_ssh3_pam_auth_run(const char *confdir, const char *service, const char *user,
 
         /* the snprintf length rides the untruncated would-be size
          * (P9S-02): the truncation must clamp the write to the frame,
-         * the raw fn reads the stack past it */
+         * the raw fn reads the stack past it; the encoding failure
+         * rides the empty frame - the parent reads the malformed
+         * verdict and declines fail-closed */
+
+        if (fn < 0) {
+            fn = 0;
+        }
 
         if (fn >= (int)sizeof(frame)) {
             fn = (int)sizeof(frame) - 1;
@@ -555,6 +561,14 @@ s3_ssh3_pam_holder(int service_pipe, int cmd_pipe, const char *confdir, const ch
 
     if (rc != PAM_SUCCESS) {
         n = snprintf(err, sizeof(err), "1pam_start: %s", pam_strerror(NULL, rc));
+
+        /* the snprintf length rides the would-be size (P9S-02,
+         * P10S-02): the clamp keeps the write inside the frame */
+
+        if (n < 0 || (size_t)n >= sizeof(err)) {
+            n = (int)sizeof(err) - 1;
+        }
+
         if (write(service_pipe, err, (size_t)n) < 0) {
             _exit(1);
         }
@@ -575,6 +589,11 @@ s3_ssh3_pam_holder(int service_pipe, int cmd_pipe, const char *confdir, const ch
 
     if (rc != PAM_SUCCESS) {
         n = snprintf(err, sizeof(err), "1acct: %s", pam_strerror(pamh, rc));
+
+        if (n < 0 || (size_t)n >= sizeof(err)) {
+            n = (int)sizeof(err) - 1;
+        }
+
         if (write(service_pipe, err, (size_t)n) < 0) {
             _exit(1);
         }
@@ -586,6 +605,11 @@ s3_ssh3_pam_holder(int service_pipe, int cmd_pipe, const char *confdir, const ch
 
     if (rc != PAM_SUCCESS) {
         n = snprintf(err, sizeof(err), "1open: %s", pam_strerror(pamh, rc));
+
+        if (n < 0 || (size_t)n >= sizeof(err)) {
+            n = (int)sizeof(err) - 1;
+        }
+
         if (write(service_pipe, err, (size_t)n) < 0) {
             _exit(1);
         }

@@ -425,11 +425,12 @@ test_ca_rotate(void)
 
     rc = s3_ssh3_ca_rotate(S3_TEST_DIR, NULL, &retired2);
 
-    S3_ASSERT(rc == S3_ERROR || rc == S3_OK);
+    /* the tie-break guarantees the fresh init (P6S-07): the
+     * regression back to the refusal rides the pin - the disjunct of
+     * the first cut accepted both outcomes whole (P10T-01) */
 
-    if (rc == S3_OK) {
-        S3_ASSERT(retired2 == 0);
-    }
+    S3_ASSERT(rc == S3_OK);
+    S3_ASSERT(retired2 == 0);
 
     S3_ASSERT(s3_test_file_exists(S3_TEST_DIR "/ca.pem"));
 
