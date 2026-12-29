@@ -982,3 +982,26 @@ P10T-01, P9S-01 (pidfd) — FIXED**, клиентский фикс хвосто�
 | 3 | T-B15 | win-верификация — стенд srv-dev, owner-claimed |
 | 4 | D-state-ветка pidfd (ALERT-путь) | не исполнялась — только чтение кода + проба аудита на мгновенный poll |
 
+
+## 30. Релиз v0.5.32 и раскатка (2026-12-29)
+
+Тег `v0.5.32` (build-release success, 11m57s, 20 ассетов: deb/rpm/apk server+
+client+bundles+libssl3, windows exe+cert+DLL, checksums). Дельта релиза:
+§25–29 — остаток PASS-8, PASS-9/10/11 фиксы, pidfd, win-ноги, клиентский
+слэш. Changelog: `packaging/debian/changelog`.
+
+### 30.1. Раскатка
+
+| № | Стенд | Что | Вердикт |
+|---|-------|-----|---------|
+| 1 | igal (Debian, сервер) | 3 бандла 0.5.32-1 (server/client/libssl3) через curl+dpkg -i | сервис active, `ssh3-server version 0.5.32 listening on :::443`; ловушка: dpkg НЕ рестартовал сервис (socket-activation) — рестарт вручную; loopback-проба: HTTP 401 (h3 жив, auth-гейт фейл-клоузед — `trusted_keys` на igal пуст, SSH3-вход не настроен — решение владельца) |
+| 2 | Windows Server BOOK25 (клиент) | `ssh3_windows_amd64.exe` 0.5.32 → `Program Files` (бэкап `.pre-0.5.32.bak`) | `-V` = 0.5.32; живой прогон против minisforum (ZeroTier) — сессия поднимается |
+| 3 | minisforum | пропущен | бокс недоступен (по указанию владельца); на боксе остаётся 0.5.31 + C-бандлы 0.5.31 |
+
+### 30.2. Остаток (backlog)
+
+| № | Пункт | Почему остался |
+|---|-------|----------------|
+| 1 | igal `trusted_keys` пуст | SSH3-вход на igal не настроен — добавить ключ владельца при необходимости |
+| 2 | minisforum 0.5.31 → 0.5.32 | бокс недоступен; обновить бандлы при возвращении |
+| 3 | obs-волна PASS-9/10/11 | §29.3 — низкая критичность |
