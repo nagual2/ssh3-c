@@ -1005,3 +1005,146 @@ client+bundles+libssl3, windows exe+cert+DLL, checksums). Дельта рели�
 | 1 | igal `trusted_keys` пуст | SSH3-вход на igal не настроен — добавить ключ владельца при необходимости |
 | 2 | minisforum 0.5.31 → 0.5.32 | бокс недоступен; обновить бандлы при возвращении |
 | 3 | obs-волна PASS-9/10/11 | §29.3 — низкая критичность |
+
+## 31. Волна: TOFU-промпт сертификата не принимает ввод (2026-12-30, план)
+
+Симптом (владелец, BOOK25, клиент 0.5.32, Windows): первый вход на сервер с
+self-signed сертификатом по домену (`ssh3.exe -i <ключ> root@example.alt`,
+дефолт url-path `/ssh3-term`) печатает промпт «The authenticity of host …
+Do you want to add this certificate to %USERPROFILE%\.ssh3\known_hosts
+(yes/no)?» — и ввод с клавиатуры не принимается; сессия не продолжается ни при
+yes, ни при no. Обход на месте (не фикс): пин сертификата в known_hosts
+заранее (`<host>:443/ssh3-term x509-certificate <base64 DER>`) — после пина
+подключение чистое.
+
+### Работы
+
+| № | Пункт | Что |
+|---|-------|-----|
+| 1 | Корень | Найти, как клиент читает ответ промпта (stdin? console input handle? /dev/tty-аналог на Win32), почему ввод не доходит: ConPTY/ReadConsole-режимы, TTY-детект, буферизация stdin |
+| 2 | Фикс | Ответ «yes/no» читать из консоли владельца на всех платформах; в не-TTY — детерминированный отказ (сохранить текущее «aborting» поведение), в TTY — принять ввод, закрепить пин и продолжить сессию |
+| 3 | UX | Формат промпта не менять (текст уже ок); при отказе — понятное сообщение с подсказкой пина вручную |
+
+### 31.1. Дополнение 2026-12-30: dual-dial без Happy Eyeballs (исследовано владельцем+агентом)
+
+Симптом владельца в той же постановке: shell-сессия БЕЗ `-4/-6` падает сразу
+(`[error] the channel recv failed` → `all sessions inactive` → auto-reconnect
+30s), С `-4` и с `-6` — чисто. Наблюдения: v4-путь BOOK25→сервер стабилен,
+v6-путь волнами нестабилен (домашний v6-транзит), exec-сессии в живые окна
+проходят даже с 80KB payload.
+
+Корень в коде (`app/ssh3_client.c`, блок резолва ~16421-16485): unforced dial
+берёт **первый** ответ `getaddrinfo(AF_UNSPEC)` — на Windows при живом v6-источнике
+это почти всегда AAAA — и не перебирает остальные ответы. Комментарий в коде
+это фиксирует («takes the first answer»). Happy Eyeballs (RFC 8305): нет
+перебора списка addrinfo, нет фоллбэка на следующий адрес при dial-таймауте
+или обрыве handshake — нестабильное v6-семейство валит сессию детерминированно.
+
+| № | Пункт | Что |
+|---|-------|-----|
+| 1 | Фикс | Перебор `res`-цепочки addrinfo: dial с коротким handshake-таймаутом, при неудаче — следующий адрес (RFC 8305 canon); порядок — v6-preferred сохраняется |
+| 2 | Опционально | `-4`/`-6` остаются пинами; добавить `-o AddressFamily=` канон для конфиг-файла |
+| 3 | Тесты | unit: порядок перебора при mixed AAAA/A списке; integration: dual-хост с мёртвым первым адресом → авто-фоллбэк на второй, сессия поднимается |
+
+### Тесты
+
+| № | Тип | Что покрывает |
+|---|-----|---------------|
+| 1 | unit | Парсер ответа промпта: `yes/Yes/YES/y`, `no/No/N`, пустой ввод → повтор, EOF → отказ без закрепления |
+| 2 | unit | Запись пина в known_hosts после «yes»: формат `<host:port/urlpath> x509-certificate <DER>`, идемпотентность (не дублировать существующий пин) |
+| 3 | integration (win) | Живой self-signed сервер: TTY-сценарий — промпт → ввод «y» → пин записан → сессия поднялась; повторный вход без промпта |
+| 4 | integration (win) | Не-TTY stdin (пайп) → отказ «aborting», пин НЕ записан, exit != 0 |
+
+### Критерии приёмки
+
+1. На BOOK25 первый вход на self-signed сервер в интерактивной консоли
+   принимает «y» и закрепляет сертификат; повторный вход — без промпта.
+2. Не-TTY сценарий остаётся fail-closed (никаких автоматических yes).
+3. Полный suite зелёный (ctest), линкер чист.
+
+## 32. Волна: errqueue fast close рвёт сессию по ICMP Packet Too Big (2026-12-31, закрыта)
+
+Симптом (contabo ↔ BOOK25, клиент и сервер 0.5.32): v6-сессии умирали через
+50–400 мс после старта (`the channel recv failed` → `all sessions inactive` →
+auto-reconnect), v4 — стабилен; паттерн волновой (падает 1 из 3–4 сессий).
+Debug-лог сервера (00:14–00:16, SSH3_LOG_LEVEL=debug через systemd drop-in,
+снят по команде отката) показал точную цепочку: через ~120 мс после handshake
+DPLPMTUD шлёт зонд 2400 байт → через 17–19 мс `EPOLLERR` на слушающем сокете →
+`errqueue dead peer, the quic connection closes` → клиент получает
+CONNECTION_CLOSE и молча рвётся. Причина: ICMPv6 Packet Too Big от узкого хопа
+(v6-путь BOOK25 несёт сегмент с MTU < 1500) — штатный сигнал PMTUD, а drain
+errqueue (`s3_event_udp.c`, волна 18) трактовал ЛЮБУЮ запись как смерть
+пира. v4 не страдал (путь пропускает 2400). Нарушение RFC 9000 §14.3 (PTB
+требует снизить MTU, не рвать соединение) и §14.2.1 (невалидированный ICMP —
+off-path kill). Пинг ни при чём.
+
+### Работы
+
+| № | Пункт | Что |
+|---|-------|-----|
+| 1 | Классификатор | `s3_cmsg.{c,h}`: `s3_udp_err_parse()` — разбор `sock_extended_err` (v6 type 2 / v4 type 3 code 4 → PTB с ee_info; остальные ICMP/LOCAL → dead; мусор → unknown) |
+| 2 | PTB-машина | `s3_quic_migration.c`: `s3_quic_path_packet_too_big(c, family, reported)` — floor 1200 (меньше = forgery, игнор), overhead 28/48 по семейству, ceiling → `max_mtu`, pending-зонды сбрасываются, `discover_path_mtu()` бисектирует; соединение живёт |
+| 3 | Валидация цитаты | `s3_quic.c`: `s3_quic_quote_valid(c, family, data, n)` — DCID цитированного датаграммы против `client_ids`/socket `sid`; foreign-цитата отбрасывает запись (dead без валидации по-прежнему закрывает — усечение цитаты роутером) |
+| 4 | Drain | `s3_event_udp.c`: PTB → path handler (без close), dead с распарсенной цитатой — только при совпадении DCID, scratch 64→128 (v6-цитата 69 байт), guard `__linux__` |
+| 5 | Клиент (UX) | `s3_cli_chan_out_seen` (первый байт через sinks); `s3_cli_loss_line()` — до первого байта холд пишет «the session did not come up: the connection dropped» вместо лживого «connection is lost» (win-холд, qc==NULL-холд, linux-repro-ветка); страховочный холд перед финальным break (промах обеих держалок не убивает окно молча); сброс флага в reconnect_reset |
+| 6 | Сервер (лог) | `s3_ssh3_jwt_keys_file`: ENOENT → `S3_DECLINED` (тихий пропуск цепочки), остальное — S3_ERROR; `authorized_identities unreadable` больше не пишется на каждый коннект при отсутствии файла (contabo-кейс `~/.ssh3/authorized_identities`) |
+
+### Тесты
+
+| № | Тип | Что покрывает |
+|---|-----|---------------|
+| 1 | unit (test_cmsg) | Классификатор: v6 PTB (mtu 1500), v4 frag-needed (1400), v6 no-route → dead, v4 host-unreach → dead, чужой cmsg → unknown/0 |
+| 2 | e2e (test_quic_e2e `ptb`) | PTB-обработчик: ceiling = 1500-28, pending-зонды сброшены, state WAITING с бисекцией, floor-репорт 1199 не меняет состояние, пара жива после 400 циклов насоса |
+| 3 | unit (test_ssh3_auth_jwt) | missing keys file → `S3_DECLINED` (было S3_ERROR), unreadable (chmod 000, вне root) → `S3_ERROR` |
+
+### Приёмка
+
+1. ctest linux-release + linux-asan зелёные, clang-format чист.
+2. Живая верификация contabo: серия v6-сессий (exec+PTY), в журнале нет
+   `errqueue dead peer`, в серверном debug виден `packet too big, the mtu
+   ceiling drops to …` без закрытий.
+3. Клиент BOOK25: баннер «connection is lost» не рисуется до первого байта
+   сессии; Ctrl+R не завершает процесс молча.
+4. Сервер contabo: строки `pubkey auth: keys file … unreadable` исчезли при
+   штатном отсутствии `authorized_identities`.
+
+## 33. Волна: невосприимчивость к дефолтам чужих ядер — errqueue клиента и RECVERR слушателя (2026-12-31, закрыта)
+
+Симптом после волны 22 (трёхточечный tcpdump contabo/роутер/WSL): все tb-аплинки
+prod-openwrt — WireGuard-транспорт с MTU 1420; Hyper-V vSwitch склеивает два
+1200-датаграммы клиента в одну 2400 (GSO-агрегат на проводе); роутер на tb66-egress
+иногда сегментирует (сессия живёт), иногда дропает и шлёт клиенту ICMPv6 PTB
+(1420) — клиенты PTB не читают → handshake/сессия молча умирает (`timeout` не
+убивает процесс). v4 стабилен конструктивно: IPv4-фрагментация ядра на egress
+гарантирована. Решение Пилота: никакой подстройки систем — только код ssh3-c
+(«ssh3 работает без особых настроек системы»).
+
+### Работы
+
+| № | Пункт | Что |
+|---|-------|-----|
+| 1 | Сервер | `s3_enable_recverr()` на **каждом** слушателе в точке сборки списка (`listen_fds[]` — и self-bind, и systemd socket-activation, один вызов на обе формы); PTB своих зондов теперь доезжает до машины волны 22 всегда (ночью 00:54 работало, утром 09:10 — fd от socket-activation остался без опции) |
+| 2 | Клиент | `s3_enable_recverr()` на диал-сокете (`socket()` в run-цикле); errqueue читает сам |
+| 3 | Клиент | `s3_quic_errqueue_drain_conn()` (`s3_event_udp.c`, экспорт через `s3_event.h`) — drain errqueue соединения: PTB → quote-valid → `s3_quic_path_packet_too_big()` (машина волны 22 бисектирует потолок клиента); dead → quote-valid → finalize; вызов в `s3_quic_input_handler` под `qc->client` |
+| 4 | Семантика | PTB с усечённой цитатой (роутеры режут) применяется всё равно — действие ограничено (shrink ≥1200, соединение не рвётся); чужой DCID — запись игнорируется; локальный/невалидированный dead — как волна 18 |
+
+### Тесты
+
+| № | Тип | Что покрывает |
+|---|-----|---------------|
+| 1 | unit (test_cmsg) | классификатор errqueue (волна 22) — без изменений, зелёный |
+| 2 | e2e (test_quic_e2e `ptb`) | PTB-машина на пути (волна 22) — без изменений, зелёная |
+| 3 | живая | сервер: PTB пойман и обработан в одной секунде с `SESSION-EXIT code=0` (09:59:37); клиент WSL/BOOK25: 16/16 exec rc=0 |
+
+### Приёмка
+
+1. ctest linux-release + linux-asan 58/58, clang-format чист, mingw собран.
+2. Деплой: сервер contabo (deb-bundle, откат `/tmp/ssh3c-pre-w23.bak.tgz`),
+   клиент BOOK25 (`ssh3.exe.pre-w23.bak`), клиент WSL 0.5.25→0.5.32+23
+   (откат `/tmp/ssh3.pre-w23.bak` — ставился через симлинк
+   /usr/local/bin/ssh3 → /usr/bin/ssh3, бинарник deb заменён).
+3. Живая серия: WSL 8/8 exec rc=0 (pty-нога из скрипта падает на
+   консоль-инициализации fd1 — артефакт перенаправленного stdin, не сети),
+   BOOK25 4/4 exec rc=0; сервер: `dead peer` 0, `SESSION-EXIT code=0` 12,
+   `packet too big` обработан 1 с выжившей сессией.
+
