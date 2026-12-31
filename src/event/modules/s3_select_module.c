@@ -380,13 +380,15 @@ s3_select_repair_fd_sets(s3_event_ctx_t *ctx)
 static s3_int_t
 s3_select_process_events(s3_event_ctx_t *ctx, s3_msec_t timer, s3_uint_t flags)
 {
-    int              ready, nready;
+    int              ready, nready, no_fds;
     s3_err_t         err;
     s3_uint_t        i, found;
     s3_event_t      *ev;
     s3_queue_t      *queue;
     struct timeval   tv, *tp;
     s3_connection_t *c;
+
+    no_fds = 0;
 
     if (timer == S3_TIMER_INFINITE) {
         tp = NULL;
@@ -417,6 +419,7 @@ s3_select_process_events(s3_event_ctx_t *ctx, s3_msec_t timer, s3_uint_t flags)
         Sleep((DWORD)((timer == S3_TIMER_INFINITE) ? S3_SELECT_IDLE_SLEEP : timer));
 
         ready = 0;
+        no_fds = 1;
     }
 
     err = (ready == -1) ? s3_socket_errno : 0;
@@ -442,7 +445,14 @@ s3_select_process_events(s3_event_ctx_t *ctx, s3_msec_t timer, s3_uint_t flags)
     }
 
     if (ready == 0) {
-        if (timer != S3_TIMER_INFINITE) {
+
+        /*
+         * the no-descriptor slice above waits out the same way as a
+         * timed one: nothing can wake it, the infinite timer is no
+         * anomaly there (the caller's clock check rides the next pass)
+         */
+
+        if (timer != S3_TIMER_INFINITE || no_fds) {
             return S3_OK;
         }
 

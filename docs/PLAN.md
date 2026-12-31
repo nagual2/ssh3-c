@@ -1148,3 +1148,43 @@ prod-openwrt — WireGuard-транспорт с MTU 1420; Hyper-V vSwitch ск�
    BOOK25 4/4 exec rc=0; сервер: `dead peer` 0, `SESSION-EXIT code=0` 12,
    `packet too big` обработан 1 с выжившей сессией.
 
+## 34. Шум reconnect-цикла на уровне ALERT (2027-01-01, закрыта без релиза — войдёт в следующий)
+
+Симптом (клиент Windows 0.5.34, старт с ретраями): `[alert] ssl SSL_shutdown()
+failed: … shutdown while in init` на каждый неудачный диал и `[alert] select()
+returned no events without timeout` каждые 500 мс ожидания. На Linux тот же
+wait даёт бурю `[alert] epoll_wait() failed (9: Bad file descriptor)` — 7 млн
+строк / 375 МБ за 25 с при pty-stdin. Уровень логов ни при чём: ALERT (2) выше
+ERR, печатается при любом `-v`/`--log-level`/`-q`. Три корня, все в коде
+клиента.
+
+### Работы
+
+| № | Пункт | Что |
+|---|-------|-----|
+| 1 | `s3_quic_ssl.c` | `s3_quic_client_init_connection()` не ставил `no_wait_shutdown` (серверная `s3_quic_init_connection()` ставит) → `s3_ssl_shutdown()` звал `SSL_shutdown()` на объекте с незавершённым handshake → отказ OpenSSL «shutdown while in init» на уровне ALERT. Флаг ставится: QUIC не ждёт close_notify (RFC 9001, 4.10) |
+| 2 | `s3_ssl.c` | guard в `s3_ssl_shutdown()`: `!handshaked` → тихий `SSL_free`, `S3_OK` — общий для любого создателя соединения |
+| 3 | `ssh3_client.c` | wait re-dial качал **мёртвый** event-контекст: после `s3_cli_teardown_net()` контекст разрушен, re-init стоит только перед следующим диалом → epoll мёртвого ctx отвечает EBADF на каждом проходе (busy-loop), win select без fd делает `Sleep(500)` и поднимает ALERT. Теперь wait — сон слайсами 200 мс (`S3_CLI_DIAL_WAIT_SLICE`) с `s3_time_update()`, выход по `s3_cli_stop` |
+| 4 | `s3_select_module.c` | ветка «нет fd» с бесконечным таймером больше не ALERT: сон слайса и `S3_OK` — разбудить wait нечему, это не аномалия |
+| 5 | `ssh3_client.c` | help `--log-level`: уточнено, что это уровень того же stderr (числовый близнец `-v`), лог-файла у клиента нет |
+
+### Тесты
+
+| № | Тип | Что покрывает |
+|---|-----|---------------|
+| 1 | unit (test_quic_output `test_shutdown_not_handshaked`) | клиентский ssl после `s3_quic_connect()`: `no_wait_shutdown == 1`, `s3_ssl_shutdown()` → `S3_OK`, `ssl == NULL`, в захваченном логе нет `SSL_shutdown() failed` и `[alert]` (red: 4 FAIL до фикса; green linux и mingw) |
+| 2 | живая | клиент на blackhole (`192.0.2.1` / `0.0.0.2`, `-o ConnectTimeout=2`): Linux pty-stdin и null-stdin, Windows idle-pipe — 0 `[alert]`, штатный `the setup timed out` на 31–32 с (окно 30 с) |
+
+### Приёмка
+
+1. ctest linux-release 58/58, linux-asan 58/58, clang-format чист, mingw собран.
+2. Закоммичено без релиза (версия 0.5.34 без бампа): клиент Windows-сервера
+   обновлён локальной mingw-сборкой (конфигурация CI: preset `windows-core`),
+   откат `ssh3.exe.pre-quiet.bak`; клиент WSL остаётся на релизе 0.5.34 с шумом.
+
+### Хвост
+
+1. Версия-ресурс `ssh3.exe` (FileVersion/ProductVersion = 0.3.0) не следует за
+   `S3_SSH3_SOFTWARE_PATCH`: в `app/winres/winres.json` нет полей версии,
+   `rsrc_windows_amd64.syso` не пересобирался — генерировать ресурс на бампе.
+

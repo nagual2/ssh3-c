@@ -247,6 +247,7 @@ typedef int s3_cli_cm_h_t;
 #define S3_CLI_DIAL_SLOW_STEP  5000  /* the re-dial step of the tail span */
 #define S3_CLI_DIAL_FAST_SPAN  5000  /* the fast-step span from the dial start */
 #define S3_CLI_DIAL_TOTAL_SPAN 30000 /* the silent re-dial span, then the hold */
+#define S3_CLI_DIAL_WAIT_SLICE 200   /* the sleep slice of the silent re-dial wait */
 
 /*
  * the quic conf guard of the same wave: the engine timer reads a 0
@@ -1453,7 +1454,9 @@ s3_cli_usage(const char *prog)
             "  -U user:pass  the Basic auth (deprecated, use --password),\n"
             "              the ?user= of the target\n"
             "  -r          with the transfers: the recursive tree\n"
-            "  --log-level 0..9|all  the s3 log level\n"
+            "  --log-level 0..9|all  the s3 log level of stderr, the numeric\n"
+            "              twin of -v (5 warn = the default, 7 = -v, all = -vvv);\n"
+            "              the client logs to stderr only, there is no log file\n"
             "  --password user:pass  the Basic auth (RFC 7617), the ?user=\n"
             "              of the target\n"
             "  --agent-key pubfile  the JWT signs with the ssh-agent key\n"
@@ -16605,36 +16608,22 @@ main(int argc, char **argv)
 
         /*
          * the silent re-dial wait of the wave 24 schedule: the dispatch
-         * armed the moment, the loop holds until it (the wake rides the
-         * 200 ms timer, the events of the torn net drain harmlessly)
+         * armed the moment, the loop holds until it in the sleep slices
+         * (the signal stop cuts the wait short).  The net is torn down
+         * by now and the event context is gone with it, so the wait
+         * pumps nothing: the epoll of a dead context answers EBADF on
+         * every pass, the win select has no descriptor left and reports
+         * each idle slice as an alert
          */
 
         if (s3_cli_redial_at != 0) {
 
-            if (s3_current_msec >= s3_cli_redial_at) {
-                s3_cli_redial_at = 0;
-
-            } else {
-
-                s3_event_t wait_ev;
-
-                s3_memzero(&wait_ev, sizeof(wait_ev));
-                wait_ev.handler = s3_cli_wait_wake;
-                wait_ev.log = &s3_cli_log;
-
-                s3_event_add_timer(&wait_ev, 200);
-
-                while (s3_current_msec < s3_cli_redial_at) {
-                    s3_event_process_posted(&s3_cli_ctx, &s3_cli_ctx.posted_events);
-                    s3_process_events_and_timers(&s3_cli_ctx);
-                }
-
-                if (wait_ev.timer_set) {
-                    s3_event_del_timer(&wait_ev);
-                }
-
-                s3_cli_redial_at = 0;
+            while (!s3_cli_stop && s3_current_msec < s3_cli_redial_at) {
+                s3_cli_msleep(S3_CLI_DIAL_WAIT_SLICE);
+                s3_time_update();
             }
+
+            s3_cli_redial_at = 0;
         }
 
         /* the resolution first: the unforced literal dials its own

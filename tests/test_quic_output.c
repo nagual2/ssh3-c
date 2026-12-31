@@ -26,6 +26,7 @@
 #endif
 
 #include <s3_quic.h>
+#include <s3_ssl.h>
 #include <s3_quic_connection.h>
 #include <s3_quic_output.h>
 #include <s3_quic_frames.h>
@@ -566,6 +567,71 @@ test_mtu_cap_tunnel_noop(void)
     return s3_test_failures;
 }
 
+/*
+ * the teardown of a dial whose handshake never finished: the client
+ * ssl object carries the no-wait flag (the quic layer rides
+ * CONNECTION_CLOSE, RFC 9001, 4.10 - the close_notify has no reader),
+ * s3_ssl_shutdown() frees the object quietly - S3_OK, no error line in
+ * the log; the OpenSSL "shutdown while in init" refusal of a half-open
+ * dial is no error of the run
+ */
+
+static int
+test_shutdown_not_handshaked(void)
+{
+    s3_test_out_env_t env;
+    FILE             *cap;
+    int               saved_fd;
+    unsigned          saved_level;
+    size_t            n;
+    char              buf[4096];
+
+    S3_ASSERT(s3_test_env_init(&env) == S3_OK);
+    S3_ASSERT(s3_quic_connect(env.conn, &env.conf) == S3_OK);
+
+    S3_ASSERT(env.conn->ssl != NULL);
+    S3_ASSERT(!env.conn->ssl->handshaked);
+    S3_ASSERT(env.conn->ssl->no_wait_shutdown == 1);
+
+    /* the teardown log lands in a capture file, the level lets every
+     * line through */
+
+    cap = tmpfile();
+
+    S3_ASSERT(cap != NULL);
+
+    if (cap != NULL) {
+
+        saved_fd = s3_test_tls_log.fd;
+        saved_level = s3_test_tls_log.log_level;
+        s3_test_tls_log.fd = fileno(cap);
+        s3_test_tls_log.log_level = S3_LOG_DEBUG_ALL;
+
+        S3_ASSERT(s3_ssl_shutdown(env.conn) == S3_OK);
+
+        s3_test_tls_log.fd = saved_fd;
+        s3_test_tls_log.log_level = saved_level;
+
+        S3_ASSERT(env.conn->ssl == NULL);
+
+        fflush(cap);
+        rewind(cap);
+        n = fread(buf, 1, sizeof(buf) - 1, cap);
+        buf[n] = '\0';
+        fclose(cap);
+
+        S3_ASSERT(strstr(buf, "SSL_shutdown() failed") == NULL);
+        S3_ASSERT(strstr(buf, "[alert]") == NULL);
+
+    } else {
+        (void)s3_ssl_shutdown(env.conn);
+    }
+
+    s3_test_env_done(&env);
+
+    return s3_test_failures;
+}
+
 static int
 s3_test_quic_output(void)
 {
@@ -574,6 +640,7 @@ s3_test_quic_output(void)
     test_gso_segments();
     test_mtu_cap_tunnel_demotes();
     test_mtu_cap_tunnel_noop();
+    test_shutdown_not_handshaked();
 
     OPENSSL_cleanup();
 

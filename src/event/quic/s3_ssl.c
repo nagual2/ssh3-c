@@ -1455,6 +1455,19 @@ s3_ssl_shutdown(s3_connection_t *c)
         return S3_OK;
     }
 
+    /*
+     * the handshake that never finished carries nothing to shut down:
+     * the peer saw no finished flight, the close_notify has no reader;
+     * the object frees quietly - the OpenSSL "shutdown while in init"
+     * refusal of a half-open connection is no error of the run
+     */
+
+    if (!ssl_conn->handshaked) {
+        SSL_free(ssl_conn->connection);
+        c->ssl = NULL;
+        return S3_OK;
+    }
+
     /* the quic layer does not wait for the peer close_notify */
     mode =
         ssl_conn->no_wait_shutdown ? SSL_SENT_SHUTDOWN | SSL_RECEIVED_SHUTDOWN : SSL_SENT_SHUTDOWN;

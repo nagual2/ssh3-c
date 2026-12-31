@@ -777,6 +777,15 @@ s3_quic_client_init_connection(s3_connection_t *c)
 
     c->ssl = ssl_conn;
 
+    /*
+     * the quic layer does not wait for the peer close_notify (RFC 9001,
+     * 4.10: the CONNECTION_CLOSE carries it) - the server shape of
+     * s3_quic_init_connection(); a dial whose handshake never finished
+     * frees the object quietly this way
+     */
+
+    c->ssl->no_wait_shutdown = 1;
+
     rc = s3_quic_ssl_tls_init(c);
 
     if (rc != S3_OK) {
