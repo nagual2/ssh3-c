@@ -17,6 +17,7 @@
 #include <openssl/obj_mac.h>
 
 #include <string.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -841,7 +842,9 @@ s3_test_ssh3_auth_jwt(void)
     s3_tj_case("empty user", "aaaa.bbbb.cccc", "", path_a, s3_tj_conv, sizeof(s3_tj_conv),
                S3_DECLINED);
 
-    /* the unreadable keys file is S3_ERROR, not a rejection */
+    /* the missing keys file rides the decline (the chain skips it
+     * silent - the authorized_identities is optional by design), the
+     * unreadable one stays the error the caller names */
 
     /* the fresh clock: the whole suite runs over 10s under
      * valgrind, a now captured up front expires the tokens */
@@ -850,7 +853,23 @@ s3_test_ssh3_auth_jwt(void)
                  now + 10, 0);
     s3_tj_token(token, sizeof(token), "EdDSA", claims, ed, 0);
     s3_tj_case("missing keys file", token, "bob", "/tmp/s3jwt-missing-file", s3_tj_conv,
-               sizeof(s3_tj_conv), S3_ERROR);
+               sizeof(s3_tj_conv), S3_DECLINED);
+
+    /* the unreadable shape: the file exists with no read permission
+     * (the root run reads it anyway - the leg skips there) */
+
+    if (geteuid() != 0) {
+        char path_noperm[32];
+
+        s3_tj_keysfile(path_noperm, "");
+        S3_ASSERT(chmod(path_noperm, 0000) == 0);
+
+        s3_tj_case("unreadable keys file", token, "bob", path_noperm, s3_tj_conv,
+                   sizeof(s3_tj_conv), S3_ERROR);
+
+        S3_ASSERT(chmod(path_noperm, 0600) == 0);
+        S3_ASSERT(unlink(path_noperm) == 0);
+    }
 
     /* the replay pin (P2-3): the direct verify twice, no reset
      * between - the second presentation of the verified token

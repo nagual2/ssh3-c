@@ -298,6 +298,94 @@ s3_test_cmsg_send(void)
     return s3_test_failures;
 }
 
+#if defined(MSG_ERRQUEUE) && defined(__linux__)
+#include <linux/errqueue.h>
+
+/*
+ * the errqueue classification (the wave 18 refinement): the PTB
+ * shapes ride the mtu, the dead shapes name the family, the foreign
+ * record parses into nothing
+ */
+
+static int
+s3_test_cmsg_err_parse(void)
+{
+    struct cmsghdr           *cmsg;
+    struct sock_extended_err *ee;
+    s3_udp_err_info_t         ei;
+
+    union {
+        struct cmsghdr cmsg;
+        u_char         buf[CMSG_SPACE(sizeof(struct sock_extended_err))];
+    } u;
+
+    /* the v6 packet-too-big */
+
+    s3_memzero(&u, sizeof(u));
+    cmsg = &u.cmsg;
+    cmsg->cmsg_level = SOL_IPV6;
+    cmsg->cmsg_type = IPV6_RECVERR;
+    cmsg->cmsg_len = CMSG_LEN(sizeof(struct sock_extended_err));
+
+    ee = (struct sock_extended_err *)CMSG_DATA(cmsg);
+    ee->ee_origin = SO_EE_ORIGIN_ICMP6;
+    ee->ee_type = 2; /* ICMPv6 packet too big */
+    ee->ee_code = 0;
+    ee->ee_info = 1500; /* the reported link MTU */
+
+    s3_udp_err_parse(u.buf, sizeof(u.buf), &ei);
+    S3_ASSERT(ei.cls == S3_UDP_ERR_PTB);
+    S3_ASSERT(ei.family == AF_INET6);
+    S3_ASSERT(ei.mtu == 1500);
+
+    /* the v6 no-route rides the fast close */
+
+    ee->ee_type = 1;
+    s3_udp_err_parse(u.buf, sizeof(u.buf), &ei);
+    S3_ASSERT(ei.cls == S3_UDP_ERR_DEAD);
+    S3_ASSERT(ei.family == AF_INET6);
+
+    /* the v4 frag-needed */
+
+    s3_memzero(&u, sizeof(u));
+    cmsg->cmsg_level = SOL_IP;
+    cmsg->cmsg_type = IP_RECVERR;
+    cmsg->cmsg_len = CMSG_LEN(sizeof(struct sock_extended_err));
+
+    ee = (struct sock_extended_err *)CMSG_DATA(cmsg);
+    ee->ee_origin = SO_EE_ORIGIN_ICMP;
+    ee->ee_type = 3; /* destination unreachable */
+    ee->ee_code = 4; /* fragmentation needed */
+    ee->ee_info = 1400;
+
+    s3_udp_err_parse(u.buf, sizeof(u.buf), &ei);
+    S3_ASSERT(ei.cls == S3_UDP_ERR_PTB);
+    S3_ASSERT(ei.family == AF_INET);
+    S3_ASSERT(ei.mtu == 1400);
+
+    /* the v4 host-unreachable rides the fast close */
+
+    ee->ee_code = 1;
+    s3_udp_err_parse(u.buf, sizeof(u.buf), &ei);
+    S3_ASSERT(ei.cls == S3_UDP_ERR_DEAD);
+
+    /* a foreign record (the pktinfo shape) parses into nothing */
+
+    s3_memzero(&u, sizeof(u));
+    cmsg->cmsg_level = SOL_IP;
+    cmsg->cmsg_type = IP_PKTINFO;
+    cmsg->cmsg_len = CMSG_LEN(sizeof(struct in_pktinfo));
+
+    s3_udp_err_parse(u.buf, sizeof(u.buf), &ei);
+    S3_ASSERT(ei.cls == S3_UDP_ERR_UNKNOWN);
+    S3_ASSERT(ei.family == 0);
+    S3_ASSERT(ei.mtu == 0);
+
+    return s3_test_failures;
+}
+
+#endif /* MSG_ERRQUEUE && __linux__ */
+
 static int
 s3_test_cmsg(void)
 {
@@ -306,6 +394,9 @@ s3_test_cmsg(void)
     (void)s3_test_cmsg_pktinfo();
     (void)s3_test_cmsg_pktinfo_specific();
     (void)s3_test_cmsg_send();
+#if defined(MSG_ERRQUEUE) && defined(__linux__)
+    (void)s3_test_cmsg_err_parse();
+#endif
 
     return s3_test_failures;
 }

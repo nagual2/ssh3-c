@@ -646,6 +646,91 @@ s3_quic_discover_path_mtu(s3_connection_t *c, s3_quic_path_t *path)
     s3_quic_set_path_timer(c);
 }
 
+void
+s3_quic_path_packet_too_big(s3_connection_t *c, int family, s3_uint_t reported)
+{
+    size_t                overhead, ceiling;
+    s3_uint_t             i;
+    s3_queue_t           *q;
+    s3_quic_path_t       *path, *target;
+    s3_quic_connection_t *qc;
+
+    qc = s3_quic_get_connection(c);
+
+    /*
+     * RFC 9000, 14.1: the QUIC datagram fits 1200 bytes at least - a
+     * report below the floor names a forged or a degenerate hop, the
+     * discovery ignores it instead of chasing the bound
+     */
+
+    if (reported < S3_QUIC_MIN_INITIAL_SIZE) {
+        s3_log_debug1(S3_LOG_DEBUG_EVENT, c->log, 0,
+                      "quic packet too big below the floor ignored:%uL", reported);
+        return;
+    }
+
+    /*
+     * the reported MTU counts the wire packet: the IP header of the
+     * family plus the UDP header ride on top of the payload sizes the
+     * machine drives (the unknown family rides the v6 shape)
+     */
+
+    overhead = (family == AF_INET) ? 28 : 48;
+
+    ceiling = (size_t)reported > overhead ? (size_t)reported - overhead : 0;
+
+    if (ceiling < S3_QUIC_MIN_INITIAL_SIZE) {
+        s3_log_debug2(S3_LOG_DEBUG_EVENT, c->log, 0,
+                      "quic packet too big ceiling below the floor ignored:%uL mtu:%uL", ceiling,
+                      reported);
+        return;
+    }
+
+    /*
+     * the probing path first: the PTB names the probe of the in-flight
+     * discovery, the idle paths carry the active one
+     */
+
+    target = NULL;
+
+    for (q = s3_queue_head(&qc->paths); q != s3_queue_sentinel(&qc->paths); q = s3_queue_next(q)) {
+        path = s3_queue_data(q, s3_quic_path_t, queue);
+
+        if (path->state == S3_QUIC_PATH_WAITING || path->state == S3_QUIC_PATH_MTUD) {
+            target = path;
+            break;
+        }
+    }
+
+    if (target == NULL) {
+        target = qc->path;
+    }
+
+    if (target == NULL) {
+        return;
+    }
+
+    /*
+     * RFC 9000, 14.3: the PTB is the probe failure signal, not the
+     * connection death - the probe of the failed size never acks, the
+     * pending marks retire and the discovery bisects to the ceiling
+     */
+
+    for (i = 0; i < S3_QUIC_PATH_RETRIES; i++) {
+        target->mtu_pnum[i] = S3_QUIC_UNSET_PN;
+    }
+
+    if (target->max_mtu == 0 || target->max_mtu > ceiling) {
+        target->max_mtu = ceiling;
+    }
+
+    s3_log_error(S3_LOG_INFO, c->log, 0,
+                 "quic path seq:%uL packet too big, the mtu ceiling drops to %uz", target->seqnum,
+                 target->max_mtu);
+
+    s3_quic_discover_path_mtu(c, target);
+}
+
 static void
 s3_quic_set_path_timer(s3_connection_t *c)
 {

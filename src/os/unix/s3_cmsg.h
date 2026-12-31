@@ -55,4 +55,32 @@ s3_int_t s3_enable_pktinfo(int fd, struct sockaddr *sockaddr);
  */
 s3_int_t s3_enable_recverr(int fd, struct sockaddr *sockaddr);
 
+/*
+ * the classification of one errqueue record (the wave 18 refinement):
+ * the PTB record shrinks the probe ceiling of the offending path
+ * (RFC 9000, 14.3 - the connection lives), the dead record keeps the
+ * fast close, the unknown record parses into nothing and rides the
+ * caller default
+ */
+
+#if defined(MSG_ERRQUEUE) && defined(__linux__)
+
+typedef enum { S3_UDP_ERR_UNKNOWN = 0, S3_UDP_ERR_PTB, S3_UDP_ERR_DEAD } s3_udp_err_class_t;
+
+typedef struct {
+    s3_udp_err_class_t cls;
+    int                family; /* the offending datagram family, 0 when absent */
+    size_t             mtu;    /* the reported IP-level MTU of a PTB, 0 when absent */
+} s3_udp_err_info_t;
+
+/*
+ * classifies one errqueue record: ctrl/ctrl_len ride the control data
+ * of the MSG_ERRQUEUE recvmsg() (the kernel sock_extended_err), the
+ * v4 PTB is the frag-needed destination-unreachable, the v6 one is
+ * the packet-too-big type
+ */
+void s3_udp_err_parse(u_char *ctrl, size_t ctrl_len, s3_udp_err_info_t *ei);
+
+#endif /* MSG_ERRQUEUE && __linux__ */
+
 #endif /* _S3_CMSG_H_INCLUDED_ */

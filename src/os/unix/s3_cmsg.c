@@ -201,3 +201,77 @@ s3_enable_recverr(int fd, struct sockaddr *sockaddr)
 
     return S3_OK;
 }
+
+/*
+ * the errqueue classification (the wave 18 refinement): the kernel
+ * delivers one sock_extended_err per failed datagram, the ICMP shapes
+ * carry the type and the code of the report
+ */
+
+#if defined(MSG_ERRQUEUE) && defined(__linux__)
+#include <linux/errqueue.h>
+
+void
+s3_udp_err_parse(u_char *ctrl, size_t ctrl_len, s3_udp_err_info_t *ei)
+{
+    struct msghdr             mh;
+    struct cmsghdr           *cmsg;
+    struct sock_extended_err *ee;
+
+    s3_memzero(ei, sizeof(s3_udp_err_info_t));
+
+    s3_memzero(&mh, sizeof(mh));
+    mh.msg_control = ctrl;
+    mh.msg_controllen = ctrl_len;
+
+    for (cmsg = CMSG_FIRSTHDR(&mh); cmsg != NULL; cmsg = CMSG_NXTHDR(&mh, cmsg)) {
+
+        if (cmsg->cmsg_level == SOL_IP && cmsg->cmsg_type == IP_RECVERR &&
+            cmsg->cmsg_len >= CMSG_LEN(sizeof(struct sock_extended_err))) {
+
+            ee = (struct sock_extended_err *)CMSG_DATA(cmsg);
+
+            if (ee->ee_origin == SO_EE_ORIGIN_ICMP && ee->ee_type == 3 && ee->ee_code == 4) {
+
+                /* the destination-unreachable / frag-needed: the
+                 * datagram exceeded a hop PMTU, the ee_info carries
+                 * the reported packet size (the header included) */
+
+                ei->cls = S3_UDP_ERR_PTB;
+                ei->family = AF_INET;
+                ei->mtu = ee->ee_info;
+
+            } else {
+
+                ei->cls = S3_UDP_ERR_DEAD;
+                ei->family = AF_INET;
+            }
+
+            return;
+        }
+
+        if (cmsg->cmsg_level == SOL_IPV6 && cmsg->cmsg_type == IPV6_RECVERR &&
+            cmsg->cmsg_len >= CMSG_LEN(sizeof(struct sock_extended_err))) {
+
+            ee = (struct sock_extended_err *)CMSG_DATA(cmsg);
+
+            if (ee->ee_origin == SO_EE_ORIGIN_ICMP6 && ee->ee_type == 2) {
+
+                /* the packet-too-big: the same PTB shape of IPv6 */
+
+                ei->cls = S3_UDP_ERR_PTB;
+                ei->family = AF_INET6;
+                ei->mtu = ee->ee_info;
+
+            } else {
+
+                ei->cls = S3_UDP_ERR_DEAD;
+                ei->family = AF_INET6;
+            }
+
+            return;
+        }
+    }
+}
+
+#endif /* MSG_ERRQUEUE && __linux__ */

@@ -19,7 +19,7 @@
 #include <s3_quic_connection.h>
 #endif
 
-#if (S3_HAVE_ADDRINFO_CMSG)
+#if (S3_HAVE_ADDRINFO_CMSG) || (defined(MSG_ERRQUEUE) && defined(__linux__))
 #include <s3_cmsg.h>
 #endif
 
@@ -83,7 +83,7 @@ s3_sockaddr_wildcard(const struct sockaddr *sa)
     return 0;
 }
 
-#if (S3_HAVE_QUIC) && defined(MSG_ERRQUEUE)
+#if (S3_HAVE_QUIC) && defined(MSG_ERRQUEUE) && defined(__linux__)
 
 /*
  * the peer compare of the fast close: the errqueue delivers the
@@ -95,9 +95,9 @@ s3_sockaddr_wildcard(const struct sockaddr *sa)
 static s3_int_t
 s3_udp_peer_equal(struct sockaddr *sa1, void *sa2)
 {
-    struct sockaddr_in   *sin1, *sin2;
-    struct sockaddr_in6  *sin61, *sin62;
-    struct sockaddr      *sa = (struct sockaddr *)sa2;
+    struct sockaddr_in  *sin1, *sin2;
+    struct sockaddr_in6 *sin61, *sin62;
+    struct sockaddr     *sa = (struct sockaddr *)sa2;
 
     if (sa1->sa_family != sa->sa_family) {
         return 0;
@@ -107,8 +107,7 @@ s3_udp_peer_equal(struct sockaddr *sa1, void *sa2)
         sin1 = (struct sockaddr_in *)sa1;
         sin2 = (struct sockaddr_in *)sa2;
 
-        return sin1->sin_port == sin2->sin_port &&
-               sin1->sin_addr.s_addr == sin2->sin_addr.s_addr;
+        return sin1->sin_port == sin2->sin_port && sin1->sin_addr.s_addr == sin2->sin_addr.s_addr;
     }
 
     if (sa1->sa_family == AF_INET6) {
@@ -116,8 +115,7 @@ s3_udp_peer_equal(struct sockaddr *sa1, void *sa2)
         sin62 = (struct sockaddr_in6 *)sa2;
 
         return sin61->sin6_port == sin62->sin6_port &&
-               s3_memcmp(&sin61->sin6_addr, &sin62->sin6_addr,
-                         sizeof(struct in6_addr)) == 0 &&
+               s3_memcmp(&sin61->sin6_addr, &sin62->sin6_addr, sizeof(struct in6_addr)) == 0 &&
                sin61->sin6_scope_id == sin62->sin6_scope_id;
     }
 
@@ -144,10 +142,11 @@ s3_quic_errqueue_drain(s3_event_t *ev, s3_connection_t *lc, s3_udp_listen_t *ul)
     (void)ev;
 
     u_char                  ctrl[512];
-    u_char                  scratch[64];
+    u_char                  scratch[128];
     struct sockaddr_storage esa;
     struct iovec            iov;
     s3_udp_msg_t            emsg;
+    s3_udp_err_info_t       ei;
     s3_connection_t        *victims[S3_UDP_ERRQUEUE_VICTIMS];
     size_t                  nv, i;
     ssize_t                 n;
@@ -178,6 +177,15 @@ s3_quic_errqueue_drain(s3_event_t *ev, s3_connection_t *lc, s3_udp_listen_t *ul)
         if (emsg.msg_namelen == 0) {
             continue;
         }
+
+        /*
+         * the classification of the record (the wave 18 refinement):
+         * the PTB names a probe the path cannot carry - the machine
+         * shrinks the ceiling and the connection lives (RFC 9000,
+         * 14.3); the rest keeps the fast close of the wave 18
+         */
+
+        s3_udp_err_parse(ctrl, sizeof(ctrl), &ei);
 
         nv = 0;
 
@@ -226,6 +234,42 @@ s3_quic_errqueue_drain(s3_event_t *ev, s3_connection_t *lc, s3_udp_listen_t *ul)
         }
 
         for (i = 0; i < nv; i++) {
+
+            if (ei.cls == S3_UDP_ERR_PTB) {
+
+                /*
+                 * the quote of the record names the connection: the
+                 * parsed one compares the DCID, the truncated one
+                 * rides the bounded action anyway (the shrink can
+                 * never close the connection, the floor of the machine
+                 * holds the 1200 bytes)
+                 */
+
+                if (s3_quic_quote_valid(victims[i], ei.family, scratch, (size_t)n) == S3_ERROR) {
+                    s3_log_debug0(S3_LOG_DEBUG_EVENT, ev->log, 0,
+                                  "errqueue packet too big of a foreign datagram ignored");
+                    continue;
+                }
+
+                s3_quic_path_packet_too_big(victims[i], ei.family, (s3_uint_t)ei.mtu);
+                continue;
+            }
+
+            if (ei.cls == S3_UDP_ERR_DEAD && ei.family != 0 &&
+                s3_quic_quote_valid(victims[i], ei.family, scratch, (size_t)n) == S3_ERROR) {
+
+                /*
+                 * the ICMP-shaped death validates against the quoted
+                 * datagram before it fires (the RFC 9000, 14.2.1
+                 * shape): the forged record of an off-path source
+                 * drops instead of killing the session
+                 */
+
+                s3_log_debug0(S3_LOG_DEBUG_EVENT, ev->log, 0,
+                              "errqueue dead peer of a foreign datagram ignored");
+                continue;
+            }
+
             s3_log_debug0(S3_LOG_DEBUG_EVENT, ev->log, 0,
                           "errqueue dead peer, the quic connection closes");
 
@@ -244,6 +288,114 @@ s3_quic_errqueue_drain(s3_event_t *ev, s3_connection_t *lc, s3_udp_listen_t *ul)
 }
 
 #endif /* S3_HAVE_QUIC && MSG_ERRQUEUE */
+
+/*
+ * the errqueue drain of a connection-owned socket (the wave 23): the
+ * client reads its own PTB and unreachable reports - the foreign
+ * kernel joins (the vswitch aggregates, the tunnel paths drop the
+ * joined datagram) stop the probe machine, the ceiling shrinks and
+ * the session lives; the dead records keep the wave 18 semantics
+ */
+
+void
+s3_quic_errqueue_drain_conn(s3_connection_t *c)
+{
+
+    /* the body rides the platforms with MSG_ERRQUEUE alone */
+
+#if !defined(MSG_ERRQUEUE) || !defined(__linux__)
+    (void)c;
+    return;
+#else
+
+    u_char                  ctrl[512];
+    u_char                  scratch[128];
+    struct sockaddr_storage esa;
+    struct iovec            iov;
+    s3_udp_msg_t            emsg;
+    s3_udp_err_info_t       ei;
+    ssize_t                 n;
+
+    for (;;) {
+
+        s3_memzero(&emsg, sizeof(s3_udp_msg_t));
+
+        iov.iov_base = (void *)scratch;
+        iov.iov_len = sizeof(scratch);
+
+        emsg.msg_name = &esa;
+        emsg.msg_namelen = sizeof(esa);
+        emsg.msg_iov = &iov;
+        emsg.msg_iovlen = 1;
+        emsg.msg_control = ctrl;
+        emsg.msg_controllen = sizeof(ctrl);
+
+        n = recvmsg(c->fd, &emsg, MSG_ERRQUEUE | MSG_DONTWAIT);
+
+        if (n < 0) {
+            /* the queue is empty (EAGAIN) or the platform declines */
+            return;
+        }
+
+        if (emsg.msg_namelen == 0) {
+            continue;
+        }
+
+        s3_udp_err_parse(ctrl, sizeof(ctrl), &ei);
+
+        if (ei.cls == S3_UDP_ERR_PTB) {
+
+            /*
+             * the quote names the datagram: the parsed one compares
+             * the DCID, the truncated one rides the bounded action
+             * (the shrink never closes the connection, the floor of
+             * the machine holds the 1200 bytes)
+             */
+
+            if (s3_quic_quote_valid(c, ei.family, scratch, (size_t)n) == S3_ERROR) {
+                s3_log_debug0(S3_LOG_DEBUG_EVENT, c->log, 0,
+                              "errqueue packet too big of a foreign datagram ignored");
+                continue;
+            }
+
+            s3_quic_path_packet_too_big(c, ei.family, (s3_uint_t)ei.mtu);
+            continue;
+        }
+
+        if (ei.cls == S3_UDP_ERR_DEAD && ei.family != 0 &&
+            s3_quic_quote_valid(c, ei.family, scratch, (size_t)n) == S3_ERROR) {
+
+            /*
+             * the ICMP-shaped death validates against the quoted
+             * datagram before it fires: the forged record of an
+             * off-path source drops
+             */
+
+            s3_log_debug0(S3_LOG_DEBUG_EVENT, c->log, 0,
+                          "errqueue dead peer of a foreign datagram ignored");
+            continue;
+        }
+
+        /*
+         * the death kills the established session alone (the wave 24):
+         * the dial-phase record (the port of a not-yet-started server,
+         * the downed uplink) rides the re-dial schedule instead - the
+         * client finalizes nothing, the next attempt answers
+         */
+
+        if (c->ssl == NULL || !c->ssl->handshaked) {
+            s3_log_debug0(S3_LOG_DEBUG_EVENT, c->log, 0,
+                          "errqueue dead peer before the handshake, the dial retries");
+            continue;
+        }
+
+        s3_log_error(S3_LOG_INFO, c->log, 0, "errqueue dead peer, the connection closes");
+
+        s3_quic_finalize_connection(c, S3_QUIC_ERR_INTERNAL_ERROR, "errqueue dead peer");
+    }
+
+#endif /* MSG_ERRQUEUE && __linux__ */
+}
 
 void
 s3_event_recvmsg(s3_event_t *ev)
@@ -361,7 +513,7 @@ s3_event_recvmsg(s3_event_t *ev)
 
 #else
 
-#if (S3_HAVE_QUIC) && defined(MSG_ERRQUEUE)
+#if (S3_HAVE_QUIC) && defined(MSG_ERRQUEUE) && defined(__linux__)
 
     /* the errors of the dead peers ride before the normal receive */
 

@@ -680,6 +680,21 @@ s3_quic_input_handler(s3_event_t *rev)
         return;
     }
 
+#if defined(MSG_ERRQUEUE) && defined(__linux__)
+
+    /*
+     * the errqueue drain of the dial (the wave 23): the client owns
+     * its socket alone - the PTB of the foreign kernel joins and the
+     * unreachable reports shrink the probe ceiling here, before the
+     * receive of the batch (the server rides the listener drain)
+     */
+
+    if (qc->client) {
+        s3_quic_errqueue_drain_conn(c);
+    }
+
+#endif
+
     /*
      * the datagram was staged by the listener into the quic socket
      * (or read from the client socket); the per-datagram peer address
@@ -936,6 +951,83 @@ s3_quic_shutdown_connection(s3_connection_t *c, s3_uint_t err, const char *reaso
     qc->shutdown_reason = reason;
 
     s3_quic_shutdown_quic(c);
+}
+
+s3_int_t
+s3_quic_quote_valid(s3_connection_t *c, int family, u_char *data, size_t n)
+{
+    size_t                skip, len;
+    u_char               *dcid;
+    s3_queue_t           *q;
+    s3_str_t              parsed;
+    s3_quic_client_id_t  *cid;
+    s3_quic_socket_t     *qsock;
+    s3_quic_connection_t *qc;
+
+    qc = s3_quic_get_connection(c);
+
+    /*
+     * the kernel quotes the offending datagram with its network
+     * header: the IP header of the family plus the UDP header, then
+     * the wire form (the unknown family rides the v6 shape)
+     */
+
+    skip = ((family == AF_INET) ? 20 : 40) + 8;
+
+    if (n < skip + 1) {
+        return S3_DECLINED;
+    }
+
+    if (data[skip] & 0x80) {
+
+        /* the long header of the handshake shape carries the explicit
+         * dcid length, the short one rides the server cid length */
+
+        if (s3_quic_get_packet_dcid(c->log, data + skip, n - skip, &parsed) != S3_OK) {
+            return S3_DECLINED;
+        }
+
+        dcid = parsed.data;
+        len = parsed.len;
+
+    } else {
+
+        len = S3_QUIC_SERVER_CID_LEN;
+
+        if (n < skip + 1 + len) {
+            return S3_DECLINED;
+        }
+
+        dcid = data + skip + 1;
+    }
+
+    /*
+     * the datagrams of a server quote a client id, the datagrams of a
+     * client quote a server id (the socket sid) - either match names
+     * the connection
+     */
+
+    for (q = s3_queue_head(&qc->client_ids); q != s3_queue_sentinel(&qc->client_ids);
+         q = s3_queue_next(q)) {
+        cid = s3_queue_data(q, s3_quic_client_id_t, queue);
+
+        if (cid->len == len && s3_memcmp(cid->id, dcid, len) == 0) {
+            return S3_OK;
+        }
+    }
+
+    for (q = s3_queue_head(&qc->sockets); q != s3_queue_sentinel(&qc->sockets);
+         q = s3_queue_next(q)) {
+        qsock = s3_queue_data(q, s3_quic_socket_t, queue);
+
+        if (qsock->sid.len == len && s3_memcmp(qsock->sid.id, dcid, len) == 0) {
+            return S3_OK;
+        }
+    }
+
+    s3_log_debug0(S3_LOG_DEBUG_EVENT, c->log, 0, "quic errqueue quote of a foreign datagram");
+
+    return S3_ERROR;
 }
 
 static void

@@ -13,6 +13,8 @@
 
 #include <s3_core.h>
 
+#include <errno.h>
+
 #include <openssl/bn.h>
 #include <openssl/core_names.h>
 #include <openssl/ec.h>
@@ -1092,6 +1094,19 @@ s3_ssh3_jwt_keys_file(const char *path, const s3_str_t *alg, const u_char *msg, 
     f = fopen(path, "rb");
 
     if (f == NULL) {
+
+        /*
+         * the missing file of the chain rides the decline: the
+         * ~/.ssh3/authorized_identities is optional by design (the
+         * sshd authorized_keys shape follows), the errno tells it
+         * from the broken one (the perms, the dir) that stays the
+         * error the caller names
+         */
+
+        if (errno == ENOENT) {
+            return S3_DECLINED;
+        }
+
         return S3_ERROR;
     }
 

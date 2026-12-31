@@ -250,6 +250,23 @@ s3_int_t s3_quic_derive_key(s3_log_t *log, const char *label, s3_str_t *secret, 
 s3_int_t s3_quic_get_packet_dcid(s3_log_t *log, u_char *data, size_t len, s3_str_t *dcid);
 
 /*
+ * the PTB handler of the errqueue (the wave 18 refinement): the
+ * reported IP-level MTU shrinks the probe ceiling of the offending
+ * path, the connection lives (RFC 9000, 14.3); the family decides the
+ * header overhead of the reported size (0 rides the v6 shape)
+ */
+void s3_quic_path_packet_too_big(s3_connection_t *c, int family, s3_uint_t reported);
+
+/*
+ * the quoted-datagram validation of the errqueue records (the RFC
+ * 9000, 14.2.1 shape): data/n ride the datagram head the kernel
+ * quotes, the DCID of the wire form compares against the connection
+ * ids; S3_OK names the connection, S3_ERROR a foreign datagram,
+ * S3_DECLINED a quote too short to compare
+ */
+s3_int_t s3_quic_quote_valid(s3_connection_t *c, int family, u_char *data, size_t n);
+
+/*
  * the listener services for the udp layer (porting map 4.3): the
  * rbtree of a quic listener holds s3_quic_socket_t nodes keyed by
  * the crc32 of the connection id (the reference ngx_event_quic_udp.c)

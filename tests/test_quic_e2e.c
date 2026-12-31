@@ -1416,6 +1416,114 @@ s3_test_quic_e2e_restart(void)
     return s3_test_failures;
 }
 
+/*
+ * the PTB leg (the wave 22): the errqueue packet-too-big shrinks the
+ * probe ceiling of the offending path and the connection lives - the
+ * old shape closed the whole connection on every record
+ */
+
+static void
+s3_test_ptb_wake(s3_event_t *ev)
+{
+    (void)ev;
+}
+
+static int
+s3_test_quic_e2e_ptb(void)
+{
+    s3_test_e2e_env_t    *env = &s3_test_e2e;
+    int                   i;
+    s3_quic_connection_t *qc;
+    s3_quic_path_t       *path;
+
+    S3_ASSERT(s3_test_env_init(env) == S3_OK);
+    S3_ASSERT(s3_quic_connect(env->cli, &env->cli_conf) == S3_OK);
+
+    for (i = 0; i < S3_TEST_PUMP_LIMIT; i++) {
+
+        if (env->server != NULL && env->server->ssl != NULL && env->server->ssl->handshaked &&
+            env->cli->ssl != NULL && env->cli->ssl->handshaked) {
+            break;
+        }
+
+        s3_event_process_posted(&env->ctx, &env->ctx.posted_events);
+        s3_process_events_and_timers(&env->ctx);
+    }
+
+    S3_ASSERT(env->server != NULL);
+    S3_ASSERT(env->server->ssl != NULL && env->server->ssl->handshaked == 1);
+    S3_ASSERT(env->cli->ssl != NULL && env->cli->ssl->handshaked == 1);
+
+    /* the probe of the failed size rides the connection state: the
+     * marks of the pnum in flight and the ceiling of the report */
+
+    qc = s3_quic_get_connection(env->server);
+    S3_ASSERT(qc != NULL && qc->path != NULL);
+
+    path = qc->path;
+
+    path->state = S3_QUIC_PATH_MTUD;
+    path->mtu = S3_QUIC_MIN_INITIAL_SIZE;
+    path->mtud = 2400;
+    path->max_mtu = 0;
+    path->mtu_pnum[0] = 99;
+    path->mtu_pnum[1] = S3_QUIC_UNSET_PN;
+    path->mtu_pnum[2] = S3_QUIC_UNSET_PN;
+
+    /* the report names the wire size: the v4 overhead rides off */
+
+    s3_quic_path_packet_too_big(env->server, AF_INET, 1500);
+
+    S3_ASSERT(qc->closing == 0);
+    S3_ASSERT(path->max_mtu == 1500 - 28);
+    S3_ASSERT(path->mtu == S3_QUIC_MIN_INITIAL_SIZE);
+    S3_ASSERT(path->mtu_pnum[0] == S3_QUIC_UNSET_PN);
+    S3_ASSERT(path->state == S3_QUIC_PATH_WAITING);
+    S3_ASSERT(path->mtud == (S3_QUIC_MIN_INITIAL_SIZE + path->max_mtu) / 2);
+
+    /* the report below the datagram floor is a forgery: no change */
+
+    s3_quic_path_packet_too_big(env->server, AF_INET, 1199);
+
+    S3_ASSERT(path->max_mtu == 1500 - 28);
+    S3_ASSERT(path->mtud == (S3_QUIC_MIN_INITIAL_SIZE + path->max_mtu) / 2);
+
+    /* the pair lives: the pump walks the bisect of the discovery -
+     * the wall clock caps the walk (the discovery IDLEs and the
+     * context stays without timers, the bare pump would block in the
+     * epoll wait) */
+
+    {
+        s3_msec_t until = s3_current_msec + 2000;
+
+        while (s3_current_msec < until) {
+
+            s3_event_t wait_ev;
+
+            s3_memzero(&wait_ev, sizeof(wait_ev));
+            wait_ev.handler = s3_test_ptb_wake;
+            wait_ev.log = env->ctx.log;
+
+            s3_event_add_timer(&wait_ev, 200);
+
+            s3_event_process_posted(&env->ctx, &env->ctx.posted_events);
+            s3_process_events_and_timers(&env->ctx);
+
+            if (wait_ev.timer_set) {
+                s3_event_del_timer(&wait_ev);
+            }
+        }
+    }
+
+    S3_ASSERT(qc->closing == 0);
+    S3_ASSERT(s3_quic_get_connection(env->cli) != NULL);
+    S3_ASSERT(s3_quic_get_connection(env->cli)->closing == 0);
+
+    s3_test_env_done(env);
+
+    return s3_test_failures;
+}
+
 static int
 s3_test_quic_e2e(void)
 {
@@ -1425,6 +1533,7 @@ s3_test_quic_e2e(void)
     (void)s3_test_quic_e2e_exporter();
     (void)s3_test_quic_e2e_early();
     (void)s3_test_quic_e2e_restart();
+    (void)s3_test_quic_e2e_ptb();
 
     OPENSSL_cleanup();
 

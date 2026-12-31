@@ -151,6 +151,10 @@ typedef unsigned short u_short;
 #include <s3_ssh3_sshfp.h>
 #include <s3_ssl.h>
 
+#if defined(__linux__)
+#include <s3_cmsg.h>
+#endif
+
 #if (S3_WIN32)
 
 /* shellapi rides after the s3 headers: the windows.h came in through
@@ -223,12 +227,26 @@ typedef int s3_cli_cm_h_t;
 /*
  * the reconnect budget of the automatic mode (the -n): the retries
  * cover the server parking window (the SSH3_SESSION_PARK_SECONDS
- * default of 300 s at the 30 s interval = ten attempts), the budget
- * resets on the first successful ride - the continuous outage
- * exhausts it, the script exits with the error
+ * default of 300 s) - the wave 24 schedule spends ~10 attempts in
+ * the first 30 s window, the 30 s steps of the tail cover the park
+ * with ten more, the budget resets on the first successful ride -
+ * the continuous outage exhausts it, the script exits with the error
  */
 
-#define S3_CLI_RECONNECT_BUDGET_RETRIES 10
+#define S3_CLI_RECONNECT_BUDGET_RETRIES 24
+
+/*
+ * the dial retry schedule of the startup (the wave 24): the first
+ * five seconds re-dial every second (the fast failures of a dead
+ * window surface at once), then the re-dial steps to five seconds
+ * until the thirty-second window ends - after it the hold takes the
+ * run (the banner, the Ctrl+R, the 30 s auto-retry of the wave 17)
+ */
+
+#define S3_CLI_DIAL_FAST_STEP  1000  /* the re-dial step of the first span */
+#define S3_CLI_DIAL_SLOW_STEP  5000  /* the re-dial step of the tail span */
+#define S3_CLI_DIAL_FAST_SPAN  5000  /* the fast-step span from the dial start */
+#define S3_CLI_DIAL_TOTAL_SPAN 30000 /* the silent re-dial span, then the hold */
 
 /*
  * the quic conf guard of the same wave: the engine timer reads a 0
@@ -391,6 +409,8 @@ static struct sockaddr_storage s3_cli_sa;
 static socklen_t               s3_cli_sa_len;
 static unsigned                s3_cli_phase;
 static s3_msec_t               s3_cli_deadline;
+static s3_msec_t               s3_cli_dial_t0;   /* the start of the dial sequence, 0 = unset */
+static s3_msec_t               s3_cli_redial_at; /* the silent re-dial moment of the schedule */
 
 /* the bring-up facts the main loop acts on */
 
@@ -1134,6 +1154,13 @@ static unsigned s3_cli_retry_count; /* the continuous-outage retries of the -n *
  * window must not wait for the grave-wagon */
 
 static unsigned s3_cli_chan_dead;
+
+/* the rendered-output mark (the wave 22): the session produced
+ * anything through the channel sinks - only then the loss wording
+ * talks about a session; before the first byte the hold rides the
+ * not-established shape (the loss wording would lie) */
+
+static unsigned s3_cli_chan_out_seen;
 static unsigned s3_cli_tickets_at_dial;
 
 static unsigned s3_cli_console; /* the stdin is a console */
@@ -1151,6 +1178,12 @@ static volatile sig_atomic_t s3_cli_stdin_eof;
 static unsigned              s3_cli_fin_sent;
 static volatile sig_atomic_t s3_cli_stop;
 #endif
+
+/* the pump arms once per process, both platforms (the wave 23 re-dial
+ * idempotence: the fd 0 of the re-dials is the same pipe, the second
+ * add_event would refuse EEXIST) */
+
+static unsigned s3_cli_stdin_armed;
 
 static uint64_t    s3_cli_win_w;
 static uint64_t    s3_cli_win_h;
@@ -5901,6 +5934,8 @@ s3_cli_chan_read(s3_event_t *ev)
                                         "session protocol violation");
             return;
         }
+
+        s3_cli_chan_out_seen = 1;
     }
 }
 
@@ -14356,9 +14391,19 @@ s3_cli_console_init(void)
         return S3_ERROR;
     }
 
+    s3_cli_stdin_armed = 1; /* the pump arms once per process, both platforms */
+
     return S3_OK;
 #else
     s3_connection_t *c;
+
+    /* the idempotence of the re-dials: the pump arms once per
+     * process (the fd 0 of the re-dials is the same pipe, the second
+     * add_event would refuse EEXIST) */
+
+    if (s3_cli_stdin_armed) {
+        return S3_OK;
+    }
 
     if (s3_cli_console) {
 
@@ -14399,6 +14444,8 @@ s3_cli_console_init(void)
     if (s3_event_actions.add_event(c->read, S3_READ_EVENT, 0) != S3_OK) {
         return S3_ERROR;
     }
+
+    s3_cli_stdin_armed = 1;
 
     return S3_OK;
 #endif
@@ -14446,6 +14493,56 @@ s3_cli_console_done(void)
         s3_cli_raw = 0;
     }
 #endif
+}
+
+/*
+ * the loss wording (the wave 22): the session that rendered anything
+ * is the loss the banner names, the death before the first byte rides
+ * the honest not-established shape
+ */
+
+static const char *
+s3_cli_loss_line(void)
+{
+    if (s3_cli_chan_out_seen) {
+        return "ssh3 - the connection is lost: all sessions inactive";
+    }
+
+    return "ssh3 - the session did not come up: the connection dropped";
+}
+
+/*
+ * the dial schedule of the wave 24: the per-attempt step from the
+ * dial start - the first five seconds ride the one-second step (the
+ * fast failures of a dead window surface at once), the tail rides
+ * the five-second step, the total window hands the run to the hold
+ * (the banner, the Ctrl+R, the 30 s auto-retry of the wave 17); the
+ * -n run keeps the re-dials past the window at the reconnect
+ * interval until the budget answers (the server parking window)
+ *
+ * 0 = the window is over (the hold of the interactive shape)
+ */
+
+static s3_msec_t
+s3_cli_dial_step(s3_msec_t now)
+{
+    s3_msec_t elapsed;
+
+    if (s3_cli_dial_t0 == 0) {
+        s3_cli_dial_t0 = now;
+    }
+
+    elapsed = now - s3_cli_dial_t0;
+
+    if (elapsed < S3_CLI_DIAL_FAST_SPAN) {
+        return S3_CLI_DIAL_FAST_STEP;
+    }
+
+    if (elapsed < S3_CLI_DIAL_TOTAL_SPAN) {
+        return S3_CLI_DIAL_SLOW_STEP;
+    }
+
+    return s3_cli_no_stdin ? S3_CLI_RECONNECT_INTERVAL : 0;
 }
 
 #if (S3_WIN32)
@@ -14536,8 +14633,7 @@ static unsigned s3_cli_inactive_wait_text(const char *line1, const char *mark);
 static unsigned
 s3_cli_inactive_wait(void)
 {
-    return s3_cli_inactive_wait_text("ssh3 - the connection is lost: all sessions inactive",
-                                     " (inactive)");
+    return s3_cli_inactive_wait_text(s3_cli_loss_line(), " (inactive)");
 }
 
 /*
@@ -14555,11 +14651,15 @@ s3_cli_inactive_wait_text(const char *line1, const char *mark)
     unsigned rc = S3_CLI_INACT_IGNORE;
     int      ms = 0; /* the hold dwell of the wave 17: the automatic retry */
 
+    /* the hold ends the dial sequence: the retry (the auto one or the
+     * Ctrl+R) starts a fresh schedule (the wave 24) */
+
+    s3_cli_dial_t0 = 0;
+
     s3_cli_console_title(mark);
 
     fprintf(stderr, "%s\n", line1);
-    fprintf(stderr,
-            "      the auto-reconnect every %d s - Ctrl+R retry now, Ctrl+C exit\n",
+    fprintf(stderr, "      the auto-reconnect every %d s - Ctrl+R retry now, Ctrl+C exit\n",
             S3_CLI_RECONNECT_INTERVAL / 1000);
 
     while (rc == S3_CLI_INACT_IGNORE) {
@@ -16430,7 +16530,9 @@ main(int argc, char **argv)
 #if (S3_WIN32)
     /* the wave 16: the console comes up before the first dial - the
      * hold of the dial failures needs the ring and the reader alive
-     * (the gate keeps the shape: the plain interactive console) */
+     * (the gate keeps the shape: the plain interactive console); the
+     * full init rides after the event context on every platform
+     * (the wave 23) */
 
     if (s3_cli_inactive_gate_predial()) {
         (void)s3_cli_console_init();
@@ -16500,6 +16602,40 @@ main(int argc, char **argv)
      */
 
     for (;;) {
+
+        /*
+         * the silent re-dial wait of the wave 24 schedule: the dispatch
+         * armed the moment, the loop holds until it (the wake rides the
+         * 200 ms timer, the events of the torn net drain harmlessly)
+         */
+
+        if (s3_cli_redial_at != 0) {
+
+            if (s3_current_msec >= s3_cli_redial_at) {
+                s3_cli_redial_at = 0;
+
+            } else {
+
+                s3_event_t wait_ev;
+
+                s3_memzero(&wait_ev, sizeof(wait_ev));
+                wait_ev.handler = s3_cli_wait_wake;
+                wait_ev.log = &s3_cli_log;
+
+                s3_event_add_timer(&wait_ev, 200);
+
+                while (s3_current_msec < s3_cli_redial_at) {
+                    s3_event_process_posted(&s3_cli_ctx, &s3_cli_ctx.posted_events);
+                    s3_process_events_and_timers(&s3_cli_ctx);
+                }
+
+                if (wait_ev.timer_set) {
+                    s3_event_del_timer(&wait_ev);
+                }
+
+                s3_cli_redial_at = 0;
+            }
+        }
 
         /* the resolution first: the unforced literal dials its own
          * family (the inet_pton fast-path, the scope-id forms fall back
@@ -16770,6 +16906,18 @@ main(int argc, char **argv)
                 return S3_CLI_EXIT_ERROR;
             }
 
+#if defined(MSG_ERRQUEUE) && defined(__linux__)
+
+            /*
+             * the errqueue of the dial (the wave 23): the PTB of the
+             * foreign kernel joins and the unreachable reports arrive
+             * here - the option rides the code alone, no system
+             * setting
+             */
+
+            (void)s3_enable_recverr(fd, (struct sockaddr *)&s3_cli_sa);
+#endif
+
             /* the socket buffers of the QUIC dial: the peer rides the
              * 65K datagrams (the max_udp_payload_size of the
              * handshake) and the burst of a session replay arrives in
@@ -16781,10 +16929,8 @@ main(int argc, char **argv)
             {
                 int buf_sz = 1024 * 1024;
 
-                (void)setsockopt(fd, SOL_SOCKET, SO_RCVBUF,
-                                 (const char *)&buf_sz, sizeof(buf_sz));
-                (void)setsockopt(fd, SOL_SOCKET, SO_SNDBUF,
-                                 (const char *)&buf_sz, sizeof(buf_sz));
+                (void)setsockopt(fd, SOL_SOCKET, SO_RCVBUF, (const char *)&buf_sz, sizeof(buf_sz));
+                (void)setsockopt(fd, SOL_SOCKET, SO_SNDBUF, (const char *)&buf_sz, sizeof(buf_sz));
             }
 
             if (s3_nonblocking(fd) != S3_OK) {
@@ -16966,6 +17112,17 @@ main(int argc, char **argv)
         if (s3_quic_connect(cli, &s3_cli_conf) != S3_OK) {
             fprintf(stderr, "ssh3: the connect failed\n");
 
+            /* the wave 24: the fast re-dial inside the window (the
+             * schedule arms the wait, the loop top holds the run), the
+             * window end hands the run to the hold */
+
+            if (!s3_cli_no_stdin && s3_cli_dial_step(s3_current_msec) != 0) {
+                s3_cli_redial_at = s3_current_msec + s3_cli_dial_step(s3_current_msec);
+                s3_cli_teardown_net();
+                s3_cli_reconnect_reset();
+                continue;
+            }
+
 #if (S3_WIN32)
             /* the wave 16: the hold of the dial failure - the window
              * stays, the retry rides Ctrl+R, the exit rides Ctrl+C */
@@ -16990,15 +17147,22 @@ main(int argc, char **argv)
         /* the setup deadline rides 0 (not armed) unless the
          * S3_CLI_SETUP_TIMEOUT above carries a real window */
 
-        /* the -o ConnectTimeout overrides the 30 s default (the seconds
-         * of the ssh(1) canon; 0 = the deadline not armed - the ssh(1)
-         * unset canon) */
+        /* the -o ConnectTimeout overrides the 30 s total window (the
+         * seconds of the ssh(1) canon; 0 = the deadline not armed - the
+         * ssh(1) unset canon). The per-attempt step rides the wave 24
+         * schedule: the first five seconds arm a second, the tail arms
+         * five, the window end hands the run to the hold */
 
         {
             s3_msec_t setup = (s3_cli_connect_timeout >= 0) ? (s3_msec_t)s3_cli_connect_timeout
                                                             : S3_CLI_SETUP_TIMEOUT;
+            s3_msec_t step = s3_cli_dial_step(s3_current_msec);
 
-            s3_cli_deadline = (setup != 0) ? s3_current_msec + setup : 0;
+            if (setup != 0 && setup < step) {
+                step = setup;
+            }
+
+            s3_cli_deadline = (setup != 0) ? s3_current_msec + step : 0;
         }
         s3_cli_rc = 0;
         s3_cli_phase = S3_CLI_PH_DIAL;
@@ -17045,7 +17209,7 @@ main(int argc, char **argv)
 
             if (s3_cli_chan_dead && s3_cli_console && s3_cli_tty && s3_cli_cmd == NULL) {
                 s3_cli_rc = S3_CLI_EXIT_ERROR;
-                fprintf(stderr, "ssh3 - the connection is lost: all sessions inactive\n");
+                fprintf(stderr, "%s\n", s3_cli_loss_line());
                 (void)s3_quic_close_connection(s3_cli_conn, S3_OK);
                 break;
             }
@@ -17767,6 +17931,22 @@ main(int argc, char **argv)
 
             if (s3_cli_phase != S3_CLI_PH_SESSION && s3_cli_deadline != 0 &&
                 s3_current_msec > s3_cli_deadline) {
+
+                s3_msec_t step = s3_cli_dial_step(s3_current_msec);
+
+                if (step != 0) {
+
+                    /*
+                     * the silent re-dial of the wave 24 schedule: the
+                     * step arms the wait, the loop top holds the run
+                     * until it - no banner inside the window
+                     */
+
+                    s3_cli_redial_at = s3_current_msec + step;
+                    s3_cli_reconnect_pending = 1;
+                    break;
+                }
+
                 fprintf(stderr, "ssh3: the setup timed out (hs=%u req=%u status=%u ch=%u)\n",
                         s3_cli_hs_done, s3_cli_req_sent, s3_cli_status_seen, s3_cli_ch_sent);
 
@@ -17854,8 +18034,8 @@ main(int argc, char **argv)
                 s3_cli_retry_count++;
 
                 if (s3_cli_retry_count > S3_CLI_RECONNECT_BUDGET_RETRIES) {
-                    fprintf(stderr,
-                            "ssh3: the reconnect budget exhausted (the server session parking window)\n");
+                    fprintf(stderr, "ssh3: the reconnect budget exhausted (the server session "
+                                    "parking window)\n");
                     s3_cli_rc = S3_CLI_EXIT_ERROR;
                     break;
                 }
@@ -17867,6 +18047,23 @@ main(int argc, char **argv)
 
             continue;
         }
+
+#if (S3_WIN32)
+
+        /*
+         * the safety net of the interactive shape (the wave 22): a
+         * failure that missed both holds (the death between the
+         * dispatches, the conn teardown without the channel mark)
+         * keeps the window with the honest wording - the retry and
+         * the exit stay on the same keys
+         */
+
+        if (s3_cli_rc != 0 && s3_cli_inactive_gate() && s3_cli_status_seen) {
+            s3_cli_rc = S3_CLI_EXIT_ERROR;
+            (void)s3_cli_inactive_wait();
+        }
+
+#endif
 
         break;
     }
@@ -18178,6 +18375,7 @@ s3_cli_reconnect_reset(void)
     s3_cli_esc_hit = 0;
     s3_cli_esc_line_start = 1;
     s3_cli_chan_dead = 0;
+    s3_cli_chan_out_seen = 0;
 
     /* the attach verdict dies with the answer of the dead dial (the
      * wave 21); the reconnect_dial stays: every later dial re-enters */

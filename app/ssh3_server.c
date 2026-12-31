@@ -100,6 +100,10 @@
 #include <s3_ssh3_wire.h>
 #include <s3_ssl.h>
 
+#if defined(__linux__)
+#include <s3_cmsg.h>
+#endif
+
 #define S3_SRV_TRACKED 64
 
 /*
@@ -2651,8 +2655,10 @@ s3_srv_h3_jwt_verdict(s3_srv_preauth_t *pa)
 
         if (rc == S3_ERROR) {
 
-            /* the unreadable file walks on: the reference skips the
-             * missing one the same way, the remaining files decide */
+            /* the broken file (the perms, the read) walks on: the
+             * reference skips it the same way, the remaining files
+             * decide - the missing one (ENOENT) rides S3_DECLINED
+             * silent, naming it per connection was the noise */
 
             fprintf(stderr, "ssh3-server: pubkey auth: keys file %s unreadable\n", files[i]);
 
@@ -9648,6 +9654,18 @@ main(int argc, char **argv)
     for (li = 0; li < listeners; li++) {
 
         char addr_text[INET6_ADDRSTRLEN];
+
+#if defined(MSG_ERRQUEUE) && defined(__linux__)
+
+        /*
+         * the errqueue of the listener (the wave 23): the PTB of the
+         * probe machine and the ICMP reports arrive here, the
+         * socket-activated fd carries it the same way - the option
+         * rides the code alone, no system setting
+         */
+
+        (void)s3_enable_recverr(listen_fds[li], (struct sockaddr *)&listen_sa[li]);
+#endif
 
         s3_connection_t *listener =
             s3_srv_listener_add(&ctx, listen_fds[li], &listen_sa[li], listen_salen[li], li);

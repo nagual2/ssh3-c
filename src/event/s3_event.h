@@ -254,7 +254,16 @@ typedef struct {
     unsigned quic : 1;
 } s3_udp_listen_t;
 
-void    s3_event_recvmsg(s3_event_t *ev);
+void s3_event_recvmsg(s3_event_t *ev);
+
+/*
+ * the errqueue drain of a connection-owned socket (the wave 23): the
+ * PTB and the unreachable reports of the dial shrink the probe
+ * ceiling (the wave 22 machine) instead of stalling the session; the
+ * body rides the platforms with MSG_ERRQUEUE alone
+ */
+void s3_quic_errqueue_drain_conn(s3_connection_t *c);
+
 ssize_t s3_udp_shared_recv(s3_connection_t *c, u_char *buf, size_t size);
 void    s3_udp_rbtree_insert_value(s3_rbtree_node_t *temp, s3_rbtree_node_t *node,
                                    s3_rbtree_node_t *sentinel);
