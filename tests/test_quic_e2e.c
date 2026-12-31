@@ -1488,6 +1488,25 @@ s3_test_quic_e2e_ptb(void)
     S3_ASSERT(path->max_mtu == 1500 - 28);
     S3_ASSERT(path->mtud == (S3_QUIC_MIN_INITIAL_SIZE + path->max_mtu) / 2);
 
+    /* the working size exceeds the reported path (the audit P12S-02):
+     * the report of 1300 rides the ceiling 1272 below the working mtu
+     * of 1372 - the size_t bisection would ride the underflow, the
+     * fix drops the working size to the ceiling directly and the
+     * discovery settles (the IDLE of the equal sizes) */
+
+    path->mtu = 1372;
+    path->mtud = 1472;
+    path->max_mtu = 1500;
+    path->state = S3_QUIC_PATH_MTUD;
+
+    s3_quic_path_packet_too_big(env->server, AF_INET, 1300);
+
+    S3_ASSERT(qc->closing == 0);
+    S3_ASSERT(path->mtu == 1300 - 28);
+    S3_ASSERT(path->max_mtu == 1300 - 28);
+    S3_ASSERT(path->mtud == 1300 - 28);
+    S3_ASSERT(path->state == S3_QUIC_PATH_IDLE);
+
     /* the pair lives: the pump walks the bisect of the discovery -
      * the wall clock caps the walk (the discovery IDLEs and the
      * context stays without timers, the bare pump would block in the

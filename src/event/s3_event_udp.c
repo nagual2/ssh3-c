@@ -205,16 +205,13 @@ s3_quic_errqueue_drain(s3_event_t *ev, s3_connection_t *lc, s3_udp_listen_t *ul)
                 s3_udp_peer_equal((struct sockaddr *)&esa, &qsock->sockaddr)) {
 
                 /*
-                 * the socket leaves the tree before the close: a
-                 * deferred close (the streams hold the teardown until
-                 * they drain) keeps the sockets registered until the
-                 * completion, the next errqueue entry would walk the
-                 * freed nodes - the strip makes every later entry a
-                 * no-op and the close of the completion skips the
-                 * double delete (the listen backlink is null)
+                 * the strip of the wave 18 rides the close-shaped
+                 * records alone (the wave 24: the PTB keeps the
+                 * connection alive and reachable - the sockets stay
+                 * registered, the next client datagram finds them)
                  */
 
-                if (qsock->listen != NULL) {
+                if (ei.cls != S3_UDP_ERR_PTB && qsock->listen != NULL) {
                     s3_rbtree_delete(&qsock->listen->rbtree, &qsock->node);
                     qsock->listen = NULL;
                 }

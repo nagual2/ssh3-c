@@ -724,6 +724,18 @@ s3_quic_path_packet_too_big(s3_connection_t *c, int family, s3_uint_t reported)
         target->max_mtu = ceiling;
     }
 
+    /*
+     * the working size exceeds the reported path (the audit P12S-02):
+     * the size_t bisection (max_mtu < mtu) rides the underflow and the
+     * probes never converge - the working size drops to the ceiling
+     * directly and the discovery settles (the IDLE of the equal sizes)
+     */
+
+    if (target->mtu > ceiling) {
+        target->mtu = ceiling;
+        target->mtud = ceiling;
+    }
+
     s3_log_error(S3_LOG_INFO, c->log, 0,
                  "quic path seq:%uL packet too big, the mtu ceiling drops to %uz", target->seqnum,
                  target->max_mtu);
