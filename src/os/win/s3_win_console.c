@@ -423,7 +423,19 @@ s3_win_lnk_copy_count(const u_char *p, const u_char *end, unsigned count, int wi
         memcpy(tmp, p, bytes);
         tmp[bytes] = '\0';
 
-        (void)MultiByteToWideChar(CP_ACP, 0, tmp, (int)count, dst, (int)cap);
+        /*
+         * the sink zeroes first: the DBCS code pages fold `count`
+         * bytes into fewer wide characters, and a rejected conversion
+         * (the return of 0) writes nothing at all - the tail of a
+         * non-zeroed buffer would ride the string length (P13S-03)
+         */
+
+        s3_memzero(dst, cap * sizeof(wchar_t));
+
+        if (MultiByteToWideChar(CP_ACP, 0, tmp, (int)count, dst, (int)cap) == 0) {
+            dst[0] = L'\0';
+            return S3_ERROR;
+        }
     }
 
     dst[count] = L'\0';
@@ -554,11 +566,11 @@ s3_win_console_lnk_props(const wchar_t *path, const wchar_t *exe, const wchar_t 
             goto done;
         }
 
-        /* the unicode base path rides the 0x44 header, the ansi one the
-           0x1C header */
+        /* the unicode base path rides the 0x24 header at 0x1C, the
+           ansi one the 0x1C header (the MS-SHLLINK 2.3 offsets) */
 
-        if (header_size >= 0x44) {
-            offset = s3_win_get32(info + 0x3C);
+        if (header_size >= 0x24) {
+            offset = s3_win_get32(info + 0x1C);
 
             if (offset != 0 && s3_win_lnk_base_path(info, info_size, offset, 1, lnk_exe,
                                                     S3_WIN_CONSOLE_MAX_PATH) != S3_OK) {

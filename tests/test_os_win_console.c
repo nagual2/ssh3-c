@@ -122,11 +122,21 @@ s3_test_lnk_build(u_char *buf, size_t cap, const char *target, const wchar_t *ar
     p += 2;
 
     s3_test_put32(info + 0, (s3_uint_t)(p - info));
-    s3_test_put32(info + 4, 0x44);
+
+    /*
+     * the fields ride the MS-SHLLINK 2.3 offsets: the 0x24 header
+     * carries the unicode base path at 0x1C, the common-network suffix
+     * offset of 0x18 stays empty (the test models no volume id and no
+     * network link) - the former 0x44/0x3C pair of the code and of
+     * this layout matched no writer (the P13S-02 shape)
+     */
+
+    s3_test_put32(info + 4, 0x24);
     s3_test_put32(info + 16, 0x44);
     s3_test_put32(info + 20, suffix);
-    s3_test_put32(info + 24, wide);
-    s3_test_put32(info + 28, wide_suffix);
+    s3_test_put32(info + 24, 0);
+    s3_test_put32(info + 28, wide);
+    s3_test_put32(info + 32, wide_suffix);
 
     /* the arguments string data */
 

@@ -125,6 +125,37 @@ s3_udp_peer_equal(struct sockaddr *sa1, void *sa2)
 #define S3_UDP_ERRQUEUE_VICTIMS 8
 
 /*
+ * the sockets of a dying connection leave the listener tree: the
+ * teardown rides the posted pass, and the datagrams of the next batch
+ * must not re-route to the connection whose death is already posted
+ * (the stale stream events of the same batch - the wave 14 shape)
+ */
+
+static void
+s3_quic_errqueue_strip_socks(s3_udp_listen_t *ul, s3_connection_t *c)
+{
+    s3_rbtree_node_t *node, *next, *sentinel;
+    s3_quic_socket_t *qsock;
+
+    node = s3_rbtree_min(ul->rbtree.root, ul->rbtree.sentinel);
+    sentinel = ul->rbtree.sentinel;
+
+    while (node != NULL && node != sentinel) {
+
+        next = s3_rbtree_next(&ul->rbtree, node);
+
+        qsock = (s3_quic_socket_t *)node;
+
+        if (qsock->connection == c && qsock->listen != NULL) {
+            s3_rbtree_delete(&qsock->listen->rbtree, &qsock->node);
+            qsock->listen = NULL;
+        }
+
+        node = next;
+    }
+}
+
+/*
  * the errqueue drain of the fast close (the wave 18): one recvmsg()
  * with MSG_ERRQUEUE carries the error of one dead datagram, the peer
  * address rides in msg_name, the sockets of the listener rbtree match
@@ -205,16 +236,14 @@ s3_quic_errqueue_drain(s3_event_t *ev, s3_connection_t *lc, s3_udp_listen_t *ul)
                 s3_udp_peer_equal((struct sockaddr *)&esa, &qsock->sockaddr)) {
 
                 /*
-                 * the strip of the wave 18 rides the close-shaped
-                 * records alone (the wave 24: the PTB keeps the
-                 * connection alive and reachable - the sockets stay
-                 * registered, the next client datagram finds them)
+                 * no strip here: the record may not fire at all - the
+                 * quote of a dead peer can reject (the off-path forge)
+                 * and an unknown class carries no action, while a
+                 * stripped socket never returns to the tree (the
+                 * listen re-arm rides the creation alone) and the live
+                 * connection loses its route (the P13S-01 remainder of
+                 * the wave 24 shape); the strip rides the fire site
                  */
-
-                if (ei.cls != S3_UDP_ERR_PTB && qsock->listen != NULL) {
-                    s3_rbtree_delete(&qsock->listen->rbtree, &qsock->node);
-                    qsock->listen = NULL;
-                }
 
                 for (i = 0; i < nv; i++) {
                     if (victims[i] == qsock->connection) {
@@ -269,6 +298,16 @@ s3_quic_errqueue_drain(s3_event_t *ev, s3_connection_t *lc, s3_udp_listen_t *ul)
 
             s3_log_debug0(S3_LOG_DEBUG_EVENT, ev->log, 0,
                           "errqueue dead peer, the quic connection closes");
+
+            /*
+             * the sockets leave the tree before the posted teardown
+             * (the strip of the fire site, the P13S-01 shape): the
+             * quote-rejected and the unknown-class records above left
+             * them registered - the connection stays reachable while
+             * it lives
+             */
+
+            s3_quic_errqueue_strip_socks(ul, victims[i]);
 
             /*
              * the close posts instead of running here: the teardown
