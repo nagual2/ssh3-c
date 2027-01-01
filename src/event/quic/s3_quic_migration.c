@@ -629,11 +629,15 @@ s3_quic_discover_path_mtu(s3_connection_t *c, s3_quic_path_t *path)
         path->mtud = (path->mtu + path->max_mtu) / 2;
 
     } else {
+        size_t ceiling;
+
         path->mtud = path->mtu * 2;
 
-        if (path->mtud >= qc->ctp.max_udp_payload_size) {
-            path->mtud = qc->ctp.max_udp_payload_size;
-            path->max_mtu = qc->ctp.max_udp_payload_size;
+        ceiling = s3_min(qc->ctp.max_udp_payload_size, (size_t)S3_QUIC_PATH_MTU_PROBE_MAX);
+
+        if (path->mtud >= ceiling) {
+            path->mtud = ceiling;
+            path->max_mtu = ceiling;
         }
     }
 

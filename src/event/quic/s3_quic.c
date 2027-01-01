@@ -122,7 +122,8 @@ s3_quic_apply_transport_params(s3_connection_t *c, s3_quic_tp_t *ctp)
 
     /* the peer's timeout can be the tighter one: re-arm the timer */
 
-    s3_quic_arm_idle_timer(c->read, qc->idle_timeout);
+    s3_quic_arm_idle_timer(c->read,
+                           s3_quic_idle_interval(qc->keepalive, qc->idle_timeout));
 
     return S3_OK;
 }
@@ -143,6 +144,20 @@ s3_quic_idle_timeout(s3_msec_t local, s3_msec_t remote)
     return local;
 }
 
+s3_msec_t
+s3_quic_idle_interval(s3_uint_t keepalive, s3_msec_t idle_timeout)
+{
+    s3_msec_t tick;
+
+    if (!keepalive || idle_timeout == 0) {
+        return idle_timeout;
+    }
+
+    tick = idle_timeout / 2;
+
+    return tick ? tick : idle_timeout;
+}
+
 void
 s3_quic_arm_idle_timer(s3_event_t *ev, s3_msec_t timeout)
 {
@@ -155,6 +170,19 @@ s3_quic_arm_idle_timer(s3_event_t *ev, s3_msec_t timeout)
         }
 
         return;
+    }
+
+    /*
+     * the idle deadline rides the last activity exactly: the lazy
+     * delay of s3_event_add_timer() keeps an earlier key when the
+     * re-arms arrive faster than it, and a frozen deadline fires
+     * between the re-arming datagrams - the keepalive connection
+     * dies with live traffic (the 150 ms tick against the 300 ms
+     * window of the go-peer shape)
+     */
+
+    if (ev->timer_set) {
+        s3_event_del_timer(ev);
     }
 
     s3_event_add_timer(ev, timeout);
@@ -189,7 +217,8 @@ s3_quic_run(s3_connection_t *c, s3_quic_conf_t *conf)
      */
     c->recv = s3_quic_shared_recv;
 
-    s3_quic_arm_idle_timer(c->read, qc->idle_timeout);
+    s3_quic_arm_idle_timer(c->read,
+                           s3_quic_idle_interval(qc->keepalive, qc->idle_timeout));
 
     if (!qc->streams.initialized) {
         s3_event_add_timer(&qc->close, qc->conf->handshake_timeout);
@@ -664,6 +693,37 @@ s3_quic_input_handler(s3_event_t *rev)
     qc = s3_quic_get_connection(c);
 
     if (rev->timedout) {
+
+        /*
+         * the keepalive tick of a keepalive client (RFC 9000, 10.1.2):
+         * the ping keeps both idle windows alive, its unacked run arms
+         * the PTO and the dead-path guard; the server role keeps the
+         * silent idle close
+         */
+
+        if (qc->keepalive) {
+
+            /*
+             * the flag is consumed here: the expire pass set it, and a
+             * later socket-driven entry (the ping ack) must ride the
+             * receive loop, not the tick again
+             */
+
+            rev->timedout = 0;
+
+            if (s3_quic_keepalive_ping(c) != S3_OK) {
+                s3_quic_close_connection(c, S3_ERROR);
+                return;
+            }
+
+            s3_quic_set_lost_timer(c);
+
+            s3_quic_arm_idle_timer(rev,
+                                   s3_quic_idle_interval(qc->keepalive, qc->idle_timeout));
+
+            return;
+        }
+
         s3_log_error(S3_LOG_INFO, c->log, S3_ETIMEDOUT, "quic client timed out");
         s3_quic_close_connection(c, S3_ABORT);
         return;
@@ -764,7 +824,20 @@ s3_quic_input_handler(s3_event_t *rev)
         /* rc == S3_OK */
 
         qc->send_timer_set = 0;
-        s3_quic_arm_idle_timer(rev, qc->idle_timeout);
+
+        /*
+         * the received datagram re-arms the idle teardown of the server
+         * role; the keepalive client does not ride it - the peer's idle
+         * window counts received packets, and those are the sends of
+         * this side, so the tick counts from its own sends and fires
+         * (the timedout branch above) at half the window regardless of
+         * how loud the peer is - a receive burst must not push the
+         * tick past that window (the delayed-ack starvation race)
+         */
+
+        if (!qc->keepalive) {
+            s3_quic_arm_idle_timer(rev, qc->idle_timeout);
+        }
     }
 }
 
@@ -2173,6 +2246,7 @@ s3_quic_connect(s3_connection_t *c, s3_quic_conf_t *conf)
 
     qc->client = 1;
     qc->keys->is_client = 1;
+    qc->keepalive = conf->keepalive;
     qc->version = S3_QUIC_VERSION;
 
     s3_queue_init(&qc->sockets);
@@ -2336,7 +2410,8 @@ s3_quic_connect(s3_connection_t *c, s3_quic_conf_t *conf)
 
     c->recv = s3_udp_recv;
 
-    s3_quic_arm_idle_timer(c->read, qc->idle_timeout);
+    s3_quic_arm_idle_timer(c->read,
+                           s3_quic_idle_interval(qc->keepalive, qc->idle_timeout));
     s3_event_add_timer(&qc->close, qc->conf->handshake_timeout);
 
     c->read->handler = s3_quic_input_handler;

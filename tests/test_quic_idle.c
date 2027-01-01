@@ -70,6 +70,30 @@ s3_test_idle_value(void)
     return s3_test_failures;
 }
 
+/*
+ * the keepalive tick: half the effective idle timeout for a keepalive
+ * client, the plain value otherwise; a 0 timeout stays 0 (no limit),
+ * a degenerate sub-2 ms window falls back to the plain value
+ */
+
+static int
+s3_test_idle_interval(void)
+{
+    S3_ASSERT(s3_quic_idle_interval(0, 30000) == 30000);
+    S3_ASSERT(s3_quic_idle_interval(1, 30000) == 15000);
+    S3_ASSERT(s3_quic_idle_interval(1, 60000) == 30000);
+
+    /* a 0 timeout is "no limit": the tick must not appear */
+
+    S3_ASSERT(s3_quic_idle_interval(1, 0) == 0);
+
+    /* the degenerate window falls back to the plain value */
+
+    S3_ASSERT(s3_quic_idle_interval(1, 1) == 1);
+
+    return s3_test_failures;
+}
+
 /* a 0 timeout must not arm the timer at all */
 
 static int
@@ -145,6 +169,7 @@ s3_test_quic_idle(void)
     S3_ASSERT(s3_event_ctx_init(&ctx, &s3_stderr_log) == S3_OK);
 
     (void)s3_test_idle_value();
+    (void)s3_test_idle_interval();
     (void)s3_test_idle_no_limit(&ctx);
     (void)s3_test_idle_arm(&ctx);
 

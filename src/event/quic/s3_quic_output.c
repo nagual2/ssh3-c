@@ -124,7 +124,8 @@ s3_quic_output(s3_connection_t *c)
 
     if (!qc->send_timer_set) {
         qc->send_timer_set = 1;
-        s3_quic_arm_idle_timer(c->read, qc->idle_timeout);
+        s3_quic_arm_idle_timer(c->read,
+                               s3_quic_idle_interval(qc->keepalive, qc->idle_timeout));
     }
 
     s3_quic_set_lost_timer(c);
@@ -1362,6 +1363,52 @@ s3_quic_send_ack_range(s3_connection_t *c, s3_quic_send_ctx_t *ctx, uint64_t sma
 }
 
 s3_int_t
+s3_quic_keepalive_ping(s3_connection_t *c)
+{
+    s3_quic_frame_t      *frame;
+    s3_quic_connection_t *qc;
+
+    qc = s3_quic_get_connection(c);
+
+    if (qc == NULL || qc->closing || qc->draining) {
+
+        /* the close path owns the wire */
+
+        return S3_OK;
+    }
+
+    if (!s3_quic_keys_available(qc->keys, S3_QUIC_ENCRYPTION_APPLICATION, 1)) {
+
+        /* the handshake timeout owns the pre-est wire */
+
+        return S3_OK;
+    }
+
+    frame = s3_quic_alloc_frame(c);
+    if (frame == NULL) {
+        return S3_ERROR;
+    }
+
+    frame->level = S3_QUIC_ENCRYPTION_APPLICATION;
+    frame->type = S3_QUIC_FT_PING;
+
+    /*
+     * no ignore_loss: the unacked pings arm the PTO and its dead-path
+     * guard; the congestion window does not bound a control packet
+     */
+
+    frame->ignore_congestion = 1;
+
+    if (s3_quic_frame_sendto(c, frame, 0, qc->path) == S3_ERROR) {
+        return S3_ERROR;
+    }
+
+    s3_log_debug0(S3_LOG_DEBUG_EVENT, c->log, 0, "quic keepalive ping");
+
+    return S3_OK;
+}
+
+s3_int_t
 s3_quic_frame_sendto(s3_connection_t *c, s3_quic_frame_t *frame, size_t min, s3_quic_path_t *path)
 {
     size_t                max, max_payload, min_payload, pad;
@@ -1495,7 +1542,8 @@ s3_quic_frame_sendto(s3_connection_t *c, s3_quic_frame_t *frame, size_t min, s3_
 
     if (!qc->send_timer_set) {
         qc->send_timer_set = 1;
-        s3_quic_arm_idle_timer(c->read, qc->idle_timeout);
+        s3_quic_arm_idle_timer(c->read,
+                               s3_quic_idle_interval(qc->keepalive, qc->idle_timeout));
     }
 
     s3_quic_set_lost_timer(c);

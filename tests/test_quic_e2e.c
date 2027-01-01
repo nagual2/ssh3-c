@@ -1098,6 +1098,115 @@ s3_test_quic_e2e_idle_zero(void)
 }
 
 /*
+ * the keepalive regression (the quiet tail -f shape): a keepalive
+ * client survives the idle window both endpoints would close on, and
+ * the wire stays live after the silence (the datagram round-trip).
+ * The tick exists on the client alone - the server role keeps the
+ * plain idle close, so the s3_test_quic_e2e_idle_close regression
+ * above rides its zeroed conf unchanged
+ */
+
+static int
+s3_test_quic_e2e_idle_keepalive(void)
+{
+    s3_test_e2e_env_t    *env = &s3_test_e2e;
+    s3_quic_connection_t *qc;
+    s3_event_t            guard;
+    int                   i, guard_fired, dg_sent;
+    u_char                payload[13] = "ping-datagram";
+
+    s3_test_cli_received_len = 0;
+    s3_test_srv_received_len = 0;
+
+    s3_memzero(env, sizeof(*env));
+
+    S3_ASSERT(s3_test_env_init(env) == S3_OK);
+
+    env->cli_conf.handshake_timeout = 2000;
+    env->cli_conf.idle_timeout = 300;
+    env->cli_conf.keepalive = 1;
+    env->srv_conf.handshake_timeout = 2000;
+    env->srv_conf.idle_timeout = 300;
+
+    S3_ASSERT(s3_quic_connect(env->cli, &env->cli_conf) == S3_OK);
+
+    /* pump the handshake */
+
+    for (i = 0; i < 500; i++) {
+        s3_event_process_posted(&env->ctx, &env->ctx.posted_events);
+        s3_process_events_and_timers(&env->ctx);
+
+        if (env->cli->ssl != NULL && env->cli->ssl->handshaked) {
+            break;
+        }
+    }
+
+    S3_ASSERT(env->cli->ssl->handshaked);
+
+    /*
+     * the idle period past both 300 ms windows: the keepalive ticks at
+     * 150 ms keep both idle timers fed - without the fix the client
+     * silently closes here and the wire dies
+     */
+
+    guard_fired = 0;
+    s3_memzero(&guard, sizeof(guard));
+    guard.data = &guard_fired;
+    guard.handler = s3_test_guard_handler;
+    guard.log = &s3_test_tls_log;
+
+    s3_event_add_timer(&guard, 1000);
+
+    for (i = 0; i < 5000 && !guard_fired; i++) {
+        s3_event_process_posted(&env->ctx, &env->ctx.posted_events);
+        s3_process_events_and_timers(&env->ctx);
+    }
+
+    S3_ASSERT(guard_fired);
+
+    if (guard.timer_set) {
+        s3_event_del_timer(&guard);
+    }
+
+    S3_ASSERT(env->cli->ssl != NULL && env->cli->ssl->handshaked);
+    S3_ASSERT(env->server->ssl != NULL && env->server->ssl->handshaked);
+
+    qc = s3_quic_get_connection(env->cli);
+    S3_ASSERT(qc != NULL && !qc->closing && !qc->draining);
+
+    /* the wire is live after the silence: the datagram round-trip */
+
+    dg_sent = 0;
+
+    for (i = 0; i < S3_TEST_PUMP_LIMIT; i++) {
+
+        if (!dg_sent && env->cli->ssl != NULL && env->cli->ssl->handshaked) {
+            S3_ASSERT(s3_quic_send_datagram(env->cli, payload, sizeof(payload)) == S3_OK);
+            dg_sent = 1;
+        }
+
+        if (dg_sent && s3_test_cli_received_len == sizeof(payload) &&
+            s3_memcmp(s3_test_cli_received, payload, sizeof(payload)) == 0) {
+            break;
+        }
+
+        s3_event_process_posted(&env->ctx, &env->ctx.posted_events);
+        s3_process_events_and_timers(&env->ctx);
+    }
+
+    S3_ASSERT(dg_sent == 1);
+    S3_ASSERT(i < S3_TEST_PUMP_LIMIT);
+    S3_ASSERT(s3_test_srv_received_len == sizeof(payload));
+    S3_ASSERT(s3_memcmp(s3_test_srv_received, payload, sizeof(payload)) == 0);
+    S3_ASSERT(s3_test_cli_received_len == sizeof(payload));
+    S3_ASSERT(s3_memcmp(s3_test_cli_received, payload, sizeof(payload)) == 0);
+
+    s3_test_env_done(env);
+
+    return s3_test_failures;
+}
+
+/*
  * the runtime EXPORTER-SSH3 probe (the pass-3 audit, §13.1): the
  * exporter bytes of the two sides must be equal.  The static result -
  * both sides take the exporter from the live connection SSL with the
@@ -1549,6 +1658,7 @@ s3_test_quic_e2e(void)
     (void)s3_test_quic_e2e_run();
     (void)s3_test_quic_e2e_idle_close();
     (void)s3_test_quic_e2e_idle_zero();
+    (void)s3_test_quic_e2e_idle_keepalive();
     (void)s3_test_quic_e2e_exporter();
     (void)s3_test_quic_e2e_early();
     (void)s3_test_quic_e2e_restart();

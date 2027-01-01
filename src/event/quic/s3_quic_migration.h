@@ -12,6 +12,16 @@
 #define S3_QUIC_PATH_MTU_DELAY     100
 #define S3_QUIC_PATH_MTU_PRECISION 16
 
+/*
+ * RFC 8899, 6.2: the upper bound of the probing (MAX_PROBE_SIZE).  The
+ * peer's advertised max_udp_payload_size reaches 65527, and a path
+ * whose interface MTU never answers EMSGSIZE (the loopback) drives the
+ * ladder into datagrams the UDP plumbing of a real host never delivers
+ * whole - the jumbo-frame bound of 9000 keeps the probes inside the
+ * sizes the sockets of both ends actually carry
+ */
+#define S3_QUIC_PATH_MTU_PROBE_MAX 9000
+
 #define s3_quic_path_dbg(c, msg, path)                                                             \
     s3_log_debug6(S3_LOG_DEBUG_EVENT, (c)->log, 0,                                                 \
                   "quic path seq:%uL %s tx:%L rx:%L valid:%d mtu:%uz", (path)->seqnum, msg,        \

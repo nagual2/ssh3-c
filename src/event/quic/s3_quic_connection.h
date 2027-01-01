@@ -342,6 +342,9 @@ struct s3_quic_connection_s {
     /* the client role created by s3_quic_connect() */
     unsigned client : 1;
 
+    /* the keepalive tick of the idle timer (the client role) */
+    unsigned keepalive : 1;
+
 #if (S3_QUIC_OPENSSL_API)
     unsigned read_level : 2;
     unsigned write_level : 2;

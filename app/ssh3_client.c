@@ -11486,6 +11486,7 @@ s3_cli_jump_dial(s3_event_ctx_t *ctx, s3_cli_jump_hop_t *hop, s3_fd_t fd,
      * the home conf rides): the jump conversation stays alive while
      * the inner conn parks */
     conf->idle_timeout = (24 * 60 * 60 * 1000);
+    conf->keepalive = 1;
     conf->stream_buffer_size = 1 << 20;
     conf->max_concurrent_streams_bidi = 16;
     conf->max_concurrent_streams_uni = 16;
@@ -17094,8 +17095,10 @@ main(int argc, char **argv)
         s3_cli_conf.handshake_timeout = S3_CLI_HS_CONF_TIMEOUT;
         /* the 24 h idle of the ssh2 canon (the wave 1d, the fork mirror
          * of both sides): a silent session lives, the negotiated minimum
-         * keeps the peer's window in charge */
+         * keeps the peer's window in charge; the keepalive tick rides
+         * half the negotiated window (the quiet tail -f shape) */
         s3_cli_conf.idle_timeout = (24 * 60 * 60 * 1000);
+        s3_cli_conf.keepalive = 1;
         s3_cli_conf.stream_buffer_size = 1 << 20;
         s3_cli_conf.max_concurrent_streams_bidi = 16;
         s3_cli_conf.max_concurrent_streams_uni = 16;

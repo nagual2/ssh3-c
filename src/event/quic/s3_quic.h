@@ -131,6 +131,14 @@ struct s3_quic_conf_s {
     unsigned gso_enabled : 1;
     unsigned disable_active_migration : 1;
 
+    /*
+     * the keepalive tick of the client role (RFC 9000, 10.1.2): the
+     * idle timer of the client connection sends PING frames at half
+     * the effective idle timeout, so a parked session outlives the
+     * peer's own window; the server role keeps the plain idle close
+     */
+    unsigned keepalive : 1;
+
     s3_msec_t handshake_timeout;
     s3_msec_t idle_timeout;
 
@@ -224,6 +232,22 @@ s3_int_t s3_quic_connect(s3_connection_t *c, s3_quic_conf_t *conf);
  * 0 never wins the minimum
  */
 s3_msec_t s3_quic_idle_timeout(s3_msec_t local, s3_msec_t remote);
+
+/*
+ * the idle timer interval of an arming site: the keepalive tick (half
+ * the effective idle timeout) for a keepalive client, the plain value
+ * otherwise; a degenerate sub-2 ms window falls back to the plain
+ * value
+ */
+s3_msec_t s3_quic_idle_interval(s3_uint_t keepalive, s3_msec_t idle_timeout);
+
+/*
+ * the keepalive ping of a keepalive client: one ack-eliciting PING at
+ * the application level; the unacked run of the pings arms the PTO
+ * dead-path guard instead of the silent idle close.  A connection on
+ * the close path or before the 1-RTT keys stays silent
+ */
+s3_int_t s3_quic_keepalive_ping(s3_connection_t *c);
 
 /*
  * arms the idle timer of a connection; a 0 timeout means "no limit"
