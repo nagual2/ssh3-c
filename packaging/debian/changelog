@@ -1,3 +1,16 @@
+ssh3-c (0.5.35-1) unstable; urgency=medium
+
+  * New upstream release 0.5.35: the keepalive tick of the client
+    role lands - the parked session outlives the peer idle window
+    (RFC 9000, 10.1.2): the tick fires at half the effective idle
+    timeout and counts from the client's own sends, so a quiet tail
+    -f survives the silence that used to tear the connection down
+    every 30 s against the go-peer default; the unacked run of the
+    pings arms the PTO dead-path guard instead, the timedout flag is
+    consumed by the tick branch, the idle timer re-arm bypasses the
+    lazy delay (the frozen deadline fired between the re-arming
+    datagrams) and the DPLPMTUD ladder caps at 9000
+
 ssh3-c (0.5.32-1) unstable; urgency=medium
 
   * New upstream release 0.5.32: the audit remediation of the passes
