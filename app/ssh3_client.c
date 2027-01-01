@@ -67,6 +67,7 @@
 #include <ws2tcpip.h>
 
 #include <s3_os_init.h>
+#include <s3_win_console.h>
 
 #else
 
@@ -15197,6 +15198,21 @@ main(int argc, char **argv)
     struct sockaddr_in6   sa6;
     s3_int_t              rc;
     const char           *treason;
+
+#if (S3_WIN32)
+    /* the console host of the window (PLAN.md 35): a launch the system
+     * delegated to another terminal re-launches itself through conhost.exe
+     * and this process exits; the re-launched run applies the console
+     * block of its shortcut inside the call */
+
+    {
+        int conhost_rc;
+
+        if (s3_win_console_ensure(&conhost_rc) == S3_OK) {
+            return conhost_rc;
+        }
+    }
+#endif
 
     /* the net bootstrap (the winsock startup of win, the signal flags
      * of unix) */

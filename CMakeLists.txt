@@ -78,6 +78,7 @@ if(WIN32)
         src/os/win/s3_nonblocking.c
         src/os/win/s3_sock_ntop.c
         src/os/win/s3_os_init.c
+        src/os/win/s3_win_console.c
         src/os/win/s3_udp_recv.c
         src/os/win/s3_udp_sendmsg_chain.c
         src/os/win/s3_udp_buffers.c
@@ -160,7 +161,10 @@ if(WIN32)
     # server list (the windows port of sshfp_dns_windows.go)
     # crypt32: the system certificate stores of the trust store
     # bridge (the ROOT/CA/Disallowed enumeration, PLAN.md 14)
-    target_link_libraries(s3core PUBLIC ws2_32 iphlpapi crypt32)
+    # user32 + shell32: the console host module (the class of the console
+    # window, the special folders of the shortcut scan, PLAN.md 35);
+    # advapi32: the default terminal setting of the user
+    target_link_libraries(s3core PUBLIC ws2_32 iphlpapi crypt32 user32 shell32 advapi32)
     target_compile_options(s3core PRIVATE -Wall -Wextra -Werror)
 
     # the QUIC crypto layer (HKDF/AEAD, the OpenSSL QUIC TLS API); the
@@ -216,6 +220,7 @@ if(WIN32)
         test_trust_store
         test_ssh3_ca
         test_os_win
+        test_os_win_console
     )
 
     enable_testing()
